@@ -1,6 +1,9 @@
 name: Band package checks
 
 on:
+  push:
+    branches: [main, band9]
+    paths: ['apps/band/**', '.github/workflows/band-checks.yml']
   workflow_dispatch:
 
 permissions:
@@ -19,9 +22,170 @@ jobs:
           persist-credentials: false
       - name: Run Band package tests
         run: make test-rpk
-      - name: Upload RPK
+      - name: Set up Node 20 for Band 9 RPK variants
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20.19.5'
+      - name: Build Band 9 optimized and diagnostic RPK variants
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/band9-rpks"
+          WORK="$RUNNER_TEMP/rpk-work"
+          PROBE="$RUNNER_TEMP/probe-work"
+          mkdir -p "$OUT" "$WORK" "$PROBE"
+
+          # 3. Canonical debug RPK (already verified by make test-rpk: ES5 + slim private).
+          cp apps/band/dist/*.rpk "$OUT/3-band9nav-0.7.0-debug-slim.rpk"
+
+          # Copy only source inputs into RUNNER_TEMP so ephemeral signing keys and root-owned Docker dirs stay separate.
+          cp -r apps/band/package.json apps/band/package-lock.json apps/band/src apps/band/scripts apps/band/vendor "$WORK/"
+          (cd "$WORK" && npm ci && npm run generate:icon)
+
+          # Generate an ephemeral self-signed keypair for release minification / JSC builds.
+          mkdir -p "$WORK/sign/release" "$WORK/sign/debug"
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$WORK/sign/release/private.pem" \
+            -x509 -days 3650 \
+            -out "$WORK/sign/release/certificate.pem" \
+            -subj "/CN=BlueBandMapBand9" 2>/dev/null
+          cp "$WORK/sign/release/private.pem" "$WORK/sign/private.pem"
+          cp "$WORK/sign/release/certificate.pem" "$WORK/sign/certificate.pem"
+
+          # 1. Minified release RPK (shrinks index.js dramatically for Band 9 RAM).
+          if (cd "$WORK" && rm -rf build dist && npx aiot release); then
+            rpk=$(ls "$WORK"/dist/*.rpk 2>/dev/null | head -n 1 || true)
+            if [ -n "$rpk" ]; then cp "$rpk" "$OUT/1-band9nav-0.7.0-release.rpk"; fi
+          fi
+
+          # 2. Release RPK compiled to JSC bytecode (avoids JS source parse heap on Band 9).
+          if (cd "$WORK" && rm -rf build dist && npx aiot release --enable-jsc); then
+            rpk=$(ls "$WORK"/dist/*.rpk 2>/dev/null | head -n 1 || true)
+            if [ -n "$rpk" ]; then cp "$rpk" "$OUT/2-band9nav-0.7.0-release-jsc.rpk"; fi
+          fi
+
+          # 4. Minimal interconnect probe RPK (same package ID, ~5 KB, zero file/map/corridor).
+          # Isolates Band 9 toolkit 2.0.5 + interconnect compatibility from full-page RAM/features.
+          cp -r "$WORK/package.json" "$WORK/package-lock.json" "$WORK/node_modules" "$WORK/sign" "$PROBE/"
+          mkdir -p "$PROBE/src/common" "$PROBE/src/pages/index"
+          cp "$WORK/src/app.ux" "$WORK/src/config-watch.json" "$PROBE/src/"
+          cp "$WORK/src/common/icon.png" "$PROBE/src/common/"
+          cat > "$PROBE/src/manifest.json" <<'EOF'
+          {
+            "package": "dev.lordierclaw.bluebandmap.band",
+            "name": "BlueBandMap",
+            "versionName": "0.7.0",
+            "versionCode": 40,
+            "minAPILevel": 1,
+            "minPlatformVersion": 1000,
+            "icon": "/common/icon.png",
+            "deviceTypeList": ["watch"],
+            "features": [
+              { "name": "system.interconnect" }
+            ],
+            "config": { "logLevel": "off", "designWidth": 192 },
+            "router": {
+              "entry": "pages/index",
+              "pages": { "pages/index": { "component": "index" } }
+            }
+          }
+          EOF
+          cat > "$PROBE/src/pages/index/index.ux" <<'EOF'
+          <template>
+            <div class="page">
+              <text class="title">BAND 9 PROBE</text>
+              <text class="status">{{ status }}</text>
+              <text class="detail">{{ lastMsg }}</text>
+            </div>
+          </template>
+          <script>
+          import interconnect from "@system.interconnect"
+          var conn = null
+          export default {
+            private: {
+              status: "WAITING",
+              lastMsg: "RPK 0.7.0"
+            },
+            onReady() {
+              var page = this
+              try {
+                conn = interconnect.instance()
+                conn.onopen = function () { page.status = "CONNECTED" }
+                conn.onclose = function () { page.status = "CLOSED" }
+                conn.onmessage = function (ev) {
+                  var msg = ev && ev.data !== undefined ? ev.data : ev
+                  if (typeof msg === "string") { try { msg = JSON.parse(msg) } catch (e) { return } }
+                  if (!msg || msg.v !== 1 || msg.src !== "ios" || !msg.id) return
+                  if (msg.type === "message") {
+                    page.lastMsg = String(msg.topic || "msg")
+                    try { conn.send({ data: { v: 1, id: msg.id, src: "band", type: "ack" } }) } catch (e) {}
+                    if (msg.topic === "system.echo" && msg.body && typeof msg.body.text === "string") {
+                      page.lastMsg = msg.body.text
+                      try {
+                        conn.send({ data: { v: 1, id: "b-" + Date.now(), src: "band", type: "message",
+                          topic: "system.echo", body: { text: msg.body.text } } })
+                      } catch (e) {}
+                    }
+                  }
+                }
+                conn.getReadyState({
+                  success: function (r) { if (r && r.status === 1) page.status = "CONNECTED" }
+                })
+              } catch (e) {
+                page.status = "ERR"
+              }
+            },
+            onDestroy() {
+              if (!conn) return
+              conn.onopen = null
+              conn.onclose = null
+              conn.onmessage = null
+              conn = null
+            }
+          }
+          </script>
+          <style>
+          .page { width: 192px; height: 490px; flex-direction: column; justify-content: center; align-items: center; background-color: #07162b; }
+          .title { font-size: 22px; font-weight: bold; color: #ffffff; }
+          .status { margin-top: 16px; font-size: 16px; font-weight: bold; color: #5dffb0; }
+          .detail { margin-top: 12px; font-size: 14px; color: #a9bdd6; text-align: center; width: 168px; }
+          </style>
+          EOF
+          if (cd "$PROBE" && npx aiot release); then
+            rpk=$(ls "$PROBE"/dist/*.rpk 2>/dev/null | head -n 1 || true)
+            if [ -n "$rpk" ]; then cp "$rpk" "$OUT/4-band9nav-0.7.0-minimal-probe.rpk"; fi
+          fi
+
+          # 5. Best-effort legacy aiot-toolkit 1.x build (in case Band 9 fw 2.3.98 rejects toolkit 2.0 format).
+          TK1_VER=$(node -e '
+            const cp = require("node:child_process");
+            try {
+              const raw = JSON.parse(cp.execSync("npm view aiot-toolkit versions --json", { encoding: "utf8" }));
+              const list = Array.isArray(raw) ? raw : [raw];
+              const v1 = list.filter(v => /^1\./.test(v));
+              if (v1.length) process.stdout.write(v1[v1.length - 1]);
+            } catch {}
+          ')
+          if [ -n "$TK1_VER" ]; then
+            echo "Attempting legacy aiot-toolkit@$TK1_VER build..."
+            TK1="$RUNNER_TEMP/tk1-work"
+            mkdir -p "$TK1"
+            cp -a "$WORK/src" "$WORK/sign" "$TK1/"
+            printf '{"name":"tk1","version":"0.7.0","private":true}\n' > "$TK1/package.json"
+            if (cd "$TK1" && npm install --no-audit --no-fund "aiot-toolkit@$TK1_VER" && (npx aiot release || npx aiot build)); then
+              rpk=$(ls "$TK1"/dist/*.rpk 2>/dev/null | head -n 1 || true)
+              if [ -n "$rpk" ]; then cp "$rpk" "$OUT/5-band9nav-0.7.0-toolkit1x.rpk"; fi
+            fi
+          fi
+
+          echo "=== Built Band 9 RPK variants ==="
+          ls -lh "$OUT"
+          for f in "$OUT"/*.rpk; do
+            echo "--- $(basename "$f") ---"
+            unzip -l "$f" | grep -E 'pages/index|app\.js|manifest\.json|Length' || true
+          done
+      - name: Upload Band 9 RPK variants
         uses: actions/upload-artifact@v4
         with:
-          name: blueband-map-rpk-${{ github.sha }}
+          name: band9-rpks
           if-no-files-found: error
-          path: apps/band/dist/*.rpk
+          path: ${{ runner.temp }}/band9-rpks/*.rpk

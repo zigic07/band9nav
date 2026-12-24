@@ -34,82 +34,157 @@ import file from "@system.file"
 // BEGIN CORRIDOR MAP
 var corridorMap = (function () {
 // Bounded file/decode bookkeeping; the page owns native file and image callbacks.
-const CELL = 128
-const MAX_FILES = 30
-const MAX_RESIDENT = 24
+var CELL = 128
+var MAX_FILES = 30
+var MAX_RESIDENT = 24
+
+function isInteger(value) {
+  return typeof value === "number" && isFinite(value) && Math.floor(value) === value
+}
 
 function integer(value, limit) {
-  return Number.isInteger(value) && Math.abs(value) <= limit
+  return isInteger(value) && Math.abs(value) <= limit
 }
 
 function validKey(key) {
   if (typeof key !== "string" || !/^-?(0|[1-9][0-9]{0,2}):-?(0|[1-9][0-9]{0,2})$/.test(key)) return false
-  const parts = key.split(":").map(Number)
-  return parts.every(value => integer(value, 261)) && `${parts[0]}:${parts[1]}` === key
+  var parts = key.split(":")
+  var col = Number(parts[0])
+  var row = Number(parts[1])
+  return integer(col, 261) && integer(row, 261) && (col + ":" + row) === key
 }
 
 function cells(x, y) {
   if (!integer(x, 32768) || !integer(y, 32768)) return []
-  const output = []
-  for (let row = Math.floor(-y / CELL); row < Math.ceil((490 - y) / CELL); row++) {
-    for (let column = Math.floor(-x / CELL); column < Math.ceil((192 - x) / CELL); column++) {
-      output.push(`${column}:${row}`)
+  var output = []
+  var top = Math.floor(-y / CELL)
+  var bottom = Math.ceil((490 - y) / CELL)
+  var left = Math.floor(-x / CELL)
+  var right = Math.ceil((192 - x) / CELL)
+  for (var row = top; row < bottom; row += 1) {
+    for (var column = left; column < right; column += 1) {
+      output.push(column + ":" + row)
     }
   }
   return output
 }
 
 function create(epoch) {
-  const files = Object.create(null)
-  let order = [], active = [], activeRecords = [], retired = [], wanted = null, latest = null
-  const state = {
-    epoch,
+  var files = Object.create(null)
+  var order = [], active = [], activeRecords = [], retired = [], wanted = null, latest = null
+
+  function unique(items) {
+    var out = []
+    for (var i = 0; i < items.length; i += 1) {
+      var item = items[i]
+      var seen = false
+      for (var j = 0; j < out.length; j += 1) {
+        if (out[j].uri === item.uri) { seen = true; break }
+      }
+      if (!seen) out.push(item)
+    }
+    return out
+  }
+
+  function records() {
+    var list = []
+    for (var i = 0; i < order.length; i += 1) list.push(files[order[i]])
+    return unique(list.concat(activeRecords))
+  }
+
+  function removeKey(list, key) {
+    var out = []
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] !== key) out.push(list[i])
+    }
+    return out
+  }
+
+  function promote() {
+    if (!wanted) return
+    var i
+    for (i = 0; i < wanted.keys.length; i += 1) {
+      var wantedKey = wanted.keys[i]
+      if (!files[wantedKey] || !files[wantedKey].decoded) return
+    }
+    for (i = 0; i < activeRecords.length; i += 1) {
+      if (files[activeRecords[i].key] !== activeRecords[i]) retired.push(activeRecords[i])
+    }
+    active = wanted.keys
+    activeRecords = []
+    for (i = 0; i < active.length; i += 1) activeRecords.push(files[active[i]])
+    state.position = { seq: wanted.seq, x: wanted.x, y: wanted.y }
+    state.destination = wanted.destination
+    state.visible = true
+    wanted = null
+    for (i = 0; i < order.length; i += 1) {
+      if (active.indexOf(order[i]) < 0) files[order[i]].decoded = false
+    }
+  }
+
+  var state = {
+    epoch: epoch,
     visible: false,
     closed: false,
     destination: null,
     position: { x: 0, y: 0, seq: -1 },
-    get count() { return records().length },
-    has(key) { return !!files[key] },
-    hash(key) { return files[key] && files[key].hash },
-    records() { return records().concat(retired) },
-    takeRetired() { const result = retired; retired = []; return result },
-    freeze() {
-      const removed = unique(records().concat(retired)).filter(record => activeRecords.indexOf(record) < 0)
-      for (const key of order) delete files[key]
-      for (const record of activeRecords) files[record.key] = record
-      order = active.slice(); wanted = null; retired = []; state.closed = true
+    has: function (key) { return !!files[key] },
+    hash: function (key) { return files[key] && files[key].hash },
+    records: function () { return records().concat(retired) },
+    takeRetired: function () { var result = retired; retired = []; return result },
+    freeze: function () {
+      var all = unique(records().concat(retired))
+      var removed = []
+      var i
+      for (i = 0; i < all.length; i += 1) {
+        if (activeRecords.indexOf(all[i]) < 0) removed.push(all[i])
+      }
+      for (i = 0; i < order.length; i += 1) delete files[order[i]]
+      for (i = 0; i < activeRecords.length; i += 1) files[activeRecords[i].key] = activeRecords[i]
+      order = active.slice()
+      wanted = null
+      retired = []
+      state.closed = true
       return removed
     },
-    store(key, uri, bytes, hash) {
-      if (state.closed || !validKey(key) || typeof uri !== "string" || !uri || !Number.isInteger(bytes) || bytes < 1 || bytes > 8192) {
+    store: function (key, uri, bytes, hash) {
+      if (state.closed || !validKey(key) || typeof uri !== "string" || !uri || !isInteger(bytes) || bytes < 1 || bytes > 8192) {
         return { ok: false, evicted: [] }
       }
-      const old = files[key]
+      var old = files[key]
       if (old && old.uri === uri) return { ok: old.bytes === bytes && old.hash === hash, evicted: [] }
-      const next = { key, uri, bytes, hash, decoded: false }
-      const target = wanted ? wanted.keys : active
-      const future = target.map(candidate => candidate === key ? next : files[candidate]).filter(Boolean)
+      var next = { key: key, uri: uri, bytes: bytes, hash: hash, decoded: false }
+      var target = wanted ? wanted.keys : active
+      var future = []
+      var i
+      for (i = 0; i < target.length; i += 1) {
+        var entry = target[i] === key ? next : files[target[i]]
+        if (entry) future.push(entry)
+      }
       if (unique(activeRecords.concat(future)).length > MAX_RESIDENT) return { ok: false, evicted: [] }
-      const pinned = active.concat(wanted ? wanted.keys : [])
-      const evicted = []
+      var pinned = active.concat(wanted ? wanted.keys : [])
+      var evicted = []
       if (records().length >= MAX_FILES && (!old || activeRecords.indexOf(old) >= 0)) {
-        const victim = order.find(candidate => pinned.indexOf(candidate) < 0)
+        var victim = null
+        for (i = 0; i < order.length; i += 1) {
+          if (pinned.indexOf(order[i]) < 0) { victim = order[i]; break }
+        }
         if (!victim) return { ok: false, evicted: [] }
         evicted.push(files[victim])
         delete files[victim]
-        order = order.filter(candidate => candidate !== victim)
+        order = removeKey(order, victim)
       }
       if (old && activeRecords.indexOf(old) < 0) evicted.push(old)
       files[key] = next
-      order = order.filter(candidate => candidate !== key)
+      order = removeKey(order, key)
       order.push(key)
       if (state.visible && active.indexOf(key) >= 0 && !wanted) {
         wanted = { seq: state.position.seq, x: state.position.x, y: state.position.y, keys: active.slice(), destination: state.destination }
       }
-      return { ok: true, evicted }
+      return { ok: true, evicted: evicted }
     },
-    request(seq, x, y, destination) {
-      const keys = cells(x, y)
+    request: function (seq, x, y, destination) {
+      var keys = cells(x, y)
       if (state.closed || !integer(seq, 2147483647) || seq < 0 || !keys.length ||
           (latest && (seq < latest.seq || (seq === latest.seq && (x !== latest.x || y !== latest.y))))) {
         return { ok: false, reason: "invalidView", missing: [] }
@@ -117,78 +192,124 @@ function create(epoch) {
       if (state.visible && (Math.abs(x - state.position.x) > CELL || Math.abs(y - state.position.y) > CELL)) {
         return { ok: false, reason: "resetRequired", missing: [] }
       }
-      const resident = unique(activeRecords.concat(keys.map(key => files[key] || { key, uri: "missing-" + key })))
-      if (resident.length > MAX_RESIDENT) return { ok: false, reason: "resetRequired", missing: [] }
-      latest = { seq, x, y }
-      wanted = { seq, x, y, keys, destination: destination || state.destination }
-      for (const key of keys) {
-        if (files[key]) { order = order.filter(candidate => candidate !== key); order.push(key) }
+      var mapped = []
+      var i
+      for (i = 0; i < keys.length; i += 1) {
+        mapped.push(files[keys[i]] || { key: keys[i], uri: "missing-" + keys[i] })
       }
-      const missing = keys.filter(key => !files[key])
+      if (unique(activeRecords.concat(mapped)).length > MAX_RESIDENT) return { ok: false, reason: "resetRequired", missing: [] }
+      latest = { seq: seq, x: x, y: y }
+      wanted = { seq: seq, x: x, y: y, keys: keys, destination: destination || state.destination }
+      var missing = []
+      for (i = 0; i < keys.length; i += 1) {
+        var key = keys[i]
+        if (files[key]) {
+          order = removeKey(order, key)
+          order.push(key)
+        } else {
+          missing.push(key)
+        }
+      }
       promote()
-      return { ok: true, missing }
+      return { ok: true, missing: missing }
     },
-    images() {
+    images: function () {
       // An unmounted native image must decode again if its file is later reused.
       // Decode arrivals independently: a visible replacement's sender waits for
       // its decode reply before it can transfer the still-missing entering cells.
-      const pending = wanted ? wanted.keys.map(key => files[key]).filter(Boolean) : []
-      const resident = unique(activeRecords.concat(pending))
-      for (const key of order) if (resident.indexOf(files[key]) < 0) files[key].decoded = false
-      return resident.map(file => {
-        const parts = file.key.split(":").map(Number)
-        const shown = activeRecords.indexOf(file) >= 0 && state.visible
-        return { key: file.key, uri: file.uri, opacity: shown ? 1 : 0,
-          x: parts[0] * CELL + state.position.x, y: parts[1] * CELL + state.position.y }
-      })
+      var pending = []
+      var i
+      if (wanted) {
+        for (i = 0; i < wanted.keys.length; i += 1) {
+          if (files[wanted.keys[i]]) pending.push(files[wanted.keys[i]])
+        }
+      }
+      var resident = unique(activeRecords.concat(pending))
+      for (i = 0; i < order.length; i += 1) {
+        if (resident.indexOf(files[order[i]]) < 0) files[order[i]].decoded = false
+      }
+      var out = []
+      for (i = 0; i < resident.length; i += 1) {
+        var item = resident[i]
+        var parts = item.key.split(":")
+        var shown = activeRecords.indexOf(item) >= 0 && state.visible
+        out.push({
+          key: item.key,
+          uri: item.uri,
+          opacity: shown ? 1 : 0,
+          x: Number(parts[0]) * CELL + state.position.x,
+          y: Number(parts[1]) * CELL + state.position.y
+        })
+      }
+      return out
     },
-    decoded(key, uri) {
-      const file = records().find(file => file.key === key && file.uri === uri)
-      if (!file || state.images().every(item => item.uri !== uri) || file.decoded) return false
-      file.decoded = true
+    decoded: function (key, uri) {
+      var all = records()
+      var target = null
+      var i
+      for (i = 0; i < all.length; i += 1) {
+        if (all[i].key === key && all[i].uri === uri) { target = all[i]; break }
+      }
+      if (!target || target.decoded) return false
+      var mounted = state.images()
+      var isMounted = false
+      for (i = 0; i < mounted.length; i += 1) {
+        if (mounted[i].uri === uri) { isMounted = true; break }
+      }
+      if (!isMounted) return false
+      target.decoded = true
       promote()
       return true
     },
-    failed(key, uri) {
-      const file = files[key]
-      if (!file || file.uri !== uri) return false
-      const fallback = activeRecords.find(record => record.key === key && record.uri !== uri)
+    failed: function (key, uri) {
+      var target = files[key]
+      if (!target || target.uri !== uri) return false
+      var fallback = null
+      for (var i = 0; i < activeRecords.length; i += 1) {
+        if (activeRecords[i].key === key && activeRecords[i].uri !== uri) {
+          fallback = activeRecords[i]
+          break
+        }
+      }
       if (fallback) files[key] = fallback
       else {
         if (active.indexOf(key) >= 0) { state.visible = false; active = []; activeRecords = [] }
         delete files[key]
-        order = order.filter(candidate => candidate !== key)
+        order = removeKey(order, key)
       }
       wanted = null
       return true
     }
   }
-  function unique(items) { return items.filter((item, index) => items.findIndex(other => other.uri === item.uri) === index) }
-  function records() { return unique(order.map(key => files[key]).concat(activeRecords)) }
-  function promote() {
-    if (!wanted || !wanted.keys.every(key => files[key] && files[key].decoded)) return
-    for (const record of activeRecords) if (files[record.key] !== record) retired.push(record)
-    active = wanted.keys
-    activeRecords = active.map(key => files[key])
-    state.position = { seq: wanted.seq, x: wanted.x, y: wanted.y }
-    state.destination = wanted.destination
-    state.visible = true
-    wanted = null
-    for (const key of order) if (active.indexOf(key) < 0) files[key].decoded = false
-  }
+  Object.defineProperty(state, "count", {
+    enumerable: true,
+    get: function () { return records().length }
+  })
   return state
 }
 
 function validPNG(bytes) {
-  const signature = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]
-  if (!bytes || bytes.length < 33 || signature.some((value, index) => bytes[index] !== value)) return false
+  var signature = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]
+  if (!bytes || bytes.length < 33) return false
+  for (var i = 0; i < signature.length; i += 1) {
+    if (bytes[i] !== signature[i]) return false
+  }
   // Reject image-size bombs before a native decoder sees the file.
-  if ([16, 20].some(index => bytes[index] !== 0 || bytes[index + 1] !== 0 || bytes[index + 2] !== 0 || bytes[index + 3] !== CELL)) return false
+  if (bytes[16] !== 0 || bytes[17] !== 0 || bytes[18] !== 0 || bytes[19] !== CELL ||
+      bytes[20] !== 0 || bytes[21] !== 0 || bytes[22] !== 0 || bytes[23] !== CELL) return false
   return (bytes[24] === 8 || (bytes[24] === 4 && bytes[25] === 3)) &&
     [0, 2, 3, 4, 6].indexOf(bytes[25]) >= 0 && bytes[26] === 0 && bytes[27] === 0 && bytes[28] === 0
 }
 
-return { cellSize: CELL, maximumFiles: MAX_FILES, maximumResident: MAX_RESIDENT, cells, validKey, validPNG, create }
+return {
+  cellSize: CELL,
+  maximumFiles: MAX_FILES,
+  maximumResident: MAX_RESIDENT,
+  cells: cells,
+  validKey: validKey,
+  validPNG: validPNG,
+  create: create
+}
 })()
 // END CORRIDOR MAP
 
@@ -520,43 +641,23 @@ var renderProtocol = {
 }
 
 export default {
+  MAX_ENVELOPE_BYTES: 1024,
+  MAX_RECENT_IDS: 64,
+  MAX_ASSET_BYTES: 8192,
+  MAP_WIDTH: 192,
+  MAP_HEIGHT: 490,
+
+  // Only template-rendered fields stay reactive in `private`; native handles
+  // (`connection`) and transfer buffers live on the plain instance in `onReady`
+  // to stay within Xiaomi Smart Band 9's tighter Vela VM heap.
   private: {
-    MAX_ENVELOPE_BYTES: 1024,
-    MAX_RECENT_IDS: 64,
-    MAX_ASSET_BYTES: 8192,
-    MAP_WIDTH: 192,
-    MAP_HEIGHT: 490,
-    connection: null,
-    connectionProbeTimer: null,
-    connectionProbeInFlight: false,
-    destroyed: false,
-    acceptingMessages: false,
     waiting: true,
     connected: false,
-    logText: "Echo ready.",
-    logRows: [],
-    recentIDs: [],
-    inFlightIDs: [],
-    lastReceivePhase: "none",
-    lastReceiveOffset: -1,
-    lastReceivedBytes: 0,
-    lastSendCode: 0,
-    lifecycleEpoch: 0,
-    activeMapOperationID: "",
-    pendingDeleteURIs: [],
-    activeTransfer: null,
-    unconfirmedURI: "",
-    unconfirmedTouched: false,
     mapReady: false,
     streamVisible: false,
     streamImages: [],
     mapImages: [],
-    mapPath: "",
-    mapHashPrefix: "",
-    mapRenderer: "",
     mapToken: "",
-    navScene: "",
-    navSequence: -1,
     navArrowPath: "/common/maneuver-straight.png",
     navDistance: "—",
     navStreet: "",
@@ -570,25 +671,50 @@ export default {
     navDestinationPath: "/common/destination-pin.png",
     navDestinationStyle: "left:82px;top:108px;",
     pendingPublication: null,
-    pendingMapPath: "",
-    pendingMapToken: "",
     preparedRender: null,
-    confirmedMap: null,
-    retiredMapURI: "",
-    nextRenderToken: 1,
-    showDiagnostics: true,
-    rpkVersion: "0.7.0",
-    rpkBuild: 40,
     perfVisual: false,
-    perfFrame: "",
-    perfLastNow: 0,
-    perfClockValid: true,
-    lastRenderPerf: null,
-    nextID: 1
+    perfFrame: ""
   },
 
   onReady() {
-    // Plain, non-rendered state: diagnostics must not trigger reactive image work.
+    // Plain, non-rendered state: avoids reactive observers on native handles
+    // (`connection`), binary transfer buffers, and diagnostic bookkeeping.
+    this.connection = null
+    this.connectionProbeTimer = null
+    this.connectionProbeInFlight = false
+    this.destroyed = false
+    this.acceptingMessages = false
+    this.logText = "Echo ready."
+    this.logRows = []
+    this.recentIDs = []
+    this.inFlightIDs = []
+    this.lastReceivePhase = "none"
+    this.lastReceiveOffset = -1
+    this.lastReceivedBytes = 0
+    this.lastSendCode = 0
+    this.lifecycleEpoch = 0
+    this.activeMapOperationID = ""
+    this.pendingDeleteURIs = []
+    this.activeTransfer = null
+    this.unconfirmedURI = ""
+    this.unconfirmedTouched = false
+    this.mapPath = ""
+    this.mapHashPrefix = ""
+    this.mapRenderer = ""
+    this.navScene = ""
+    this.navSequence = -1
+    this.pendingMapPath = ""
+    this.pendingMapToken = ""
+    this.confirmedMap = null
+    this.retiredMapURI = ""
+    this.nextRenderToken = 1
+    this.showDiagnostics = true
+    this.rpkVersion = "0.7.0"
+    this.rpkBuild = 40
+    this.perfLastNow = 0
+    this.perfClockValid = true
+    this.lastRenderPerf = null
+    this.nextID = 1
     this.transportPerf = { attempted: 0, succeeded: 0, failed: 0, pending: 0,
       peakPending: 0, timeouts204: 0, abandoned: 0, saturated: false,
       lastCallbackMs: null, maxCallbackMs: null }
@@ -599,9 +725,7 @@ export default {
     this.streamGarbage = []
     this.streamCleanupPending = false
     this.streamCleanupDone = false
-    this.destroyed = false
     this.cleanAbandonedCells()
-    this.acceptingMessages = false
     this.connected = false
     try {
       this.connection = interconnect.instance()
