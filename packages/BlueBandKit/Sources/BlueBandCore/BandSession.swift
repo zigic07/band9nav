@@ -29,6 +29,7 @@ public actor BandSession {
     private var currentState: SessionState = .idle
     private var performanceObserver: BandPerformanceObserver?
     private var appListContinuation: AsyncStream<[ThirdPartyAppListEntry]>.Continuation?
+    private var installedAppIdentity: ThirdPartyAppIdentity?
 
     public func setPerformanceObserver(_ observer: BandPerformanceObserver?) async {
         performanceObserver = observer
@@ -125,10 +126,15 @@ public actor BandSession {
     }
 
     /// Opens the quick app on the Band, the way the official companion does: list the installed
-    /// apps (20/0) to learn the app's sha, then send 20/4. A Band paired with an iPhone hides
-    /// third-party app icons, so this is the only way to start the app without its launcher.
+    /// apps (20/0) once per connection to learn the app's sha, then send 20/4. Subsequent calls
+    /// on the same connection reuse the verified identity (from 20/0 or 20/6) and send 20/4
+    /// directly so re-opening a closed app needs no extra round trip.
     public func launchApplication(timeout: Duration = .seconds(5)) async throws -> BandApplicationLaunchResult {
         guard let transport, let keys, interconnect != nil else { throw BandSessionError.notConnected }
+        if let identity = installedAppIdentity {
+            try await sendEncrypted(ThirdPartyAppCodec.launch(identity: identity), transport: transport, keys: keys)
+            return .launched
+        }
         var made: AsyncStream<[ThirdPartyAppListEntry]>.Continuation!
         let lists = AsyncStream<[ThirdPartyAppListEntry]>(bufferingPolicy: .bufferingNewest(1)) { made = $0 }
         let continuation: AsyncStream<[ThirdPartyAppListEntry]>.Continuation = made
@@ -152,8 +158,11 @@ public actor BandSession {
         guard let app = received.first(where: { $0.identity.packageName == expectedPackage }) else {
             return .notInstalled
         }
-        guard self.transport != nil else { throw BandSessionError.notConnected }
-        try await sendEncrypted(ThirdPartyAppCodec.launch(identity: app.identity), transport: transport, keys: keys)
+        guard let activeTransport = self.transport, let activeKeys = self.keys, interconnect != nil else {
+            throw BandSessionError.notConnected
+        }
+        installedAppIdentity = app.identity
+        try await sendEncrypted(ThirdPartyAppCodec.launch(identity: app.identity), transport: activeTransport, keys: activeKeys)
         return .launched
     }
 
@@ -175,6 +184,7 @@ public actor BandSession {
         currentState = .disconnecting
         appListContinuation?.finish()
         appListContinuation = nil
+        installedAppIdentity = nil
         receiverTask?.cancel()
         receiverTask = nil
         await interconnect?.disconnect()
@@ -219,7 +229,9 @@ public actor BandSession {
                     guard let packet = try? ThirdPartyAppCodec.decode(command) else { continue }
                     do {
                         try await session.receive(packet)
-                        if case .statusRequest = packet { await self?.markApplicationReady() }
+                        if case let .statusRequest(identity) = packet {
+                            await self?.markApplicationReady(identity: identity, for: session)
+                        }
                     } catch {
                         // Reject malformed, unexpected, or untrusted app packets without
                         // surrendering the authenticated Band transport.
@@ -233,7 +245,11 @@ public actor BandSession {
         }
     }
 
-    private func markApplicationReady() { currentState = .applicationReady }
+    private func markApplicationReady(identity: ThirdPartyAppIdentity, for session: InterconnectSession) {
+        guard interconnect === session else { return }
+        installedAppIdentity = identity
+        currentState = .applicationReady
+    }
 
     private func receiverTerminated(
         session: InterconnectSession,
@@ -242,6 +258,7 @@ public actor BandSession {
         guard interconnect === session else { return }
         appListContinuation?.finish()
         appListContinuation = nil
+        installedAppIdentity = nil
         receiverTask = nil
         interconnect = nil
         transport = nil
@@ -251,6 +268,9 @@ public actor BandSession {
     }
 
     private func clearAndClose(_ activeTransport: any BandTransportProtocol) async {
+        appListContinuation?.finish()
+        appListContinuation = nil
+        installedAppIdentity = nil
         receiverTask?.cancel()
         receiverTask = nil
         interconnect = nil

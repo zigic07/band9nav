@@ -1139,6 +1139,160 @@ final class AppModelPickerTests: XCTestCase {
         XCTAssertNil(model.placeSearchMessage)
     }
 
+    // MARK: - Band 9 fork: phone launches and relaunches Band app
+
+    func testOpenBandApplicationRelaunchesEvenAfterRPKReady() async throws {
+        let (model, transport) = try makeLaunchableModel(installed: [band9Identity])
+        defer { Task { await model.disconnect() } }
+
+        await model.connect(to: candidate)
+        await waitUntil { model.rpkState == .ready && model.sessionState == .applicationReady }
+        let initialLists = await transport.listRequestCount
+        let initialLaunches = await transport.launchCommands.count
+        XCTAssertEqual(initialLists, 1)
+        XCTAssertEqual(initialLaunches, 1)
+
+        // Closing the app on the Band leaves the BLE session alive (rpkState stays .ready).
+        // Tapping "Mở app trên vòng" must still send 20/4 directly without re-listing 20/0.
+        let relaunch = await model.openBandApplication()
+        XCTAssertEqual(relaunch, .launched)
+        let listsAfterRelaunch = await transport.listRequestCount
+        let launchesAfterRelaunch = await transport.launchCommands.count
+        XCTAssertEqual(listsAfterRelaunch, 1)
+        XCTAssertEqual(launchesAfterRelaunch, 2)
+        XCTAssertNil(model.errorMessage)
+        await model.disconnect()
+    }
+
+    func testStartNavigationOpeningBandApplicationRelaunchesWhenAlreadyReadyWithoutBlocking() async throws {
+        let manager = TestLocationManager()
+        let location = ForegroundLocationClient(manager: manager, makeBackgroundActivity: { nil }, servicesEnabled: { true })
+        let (model, transport) = try makeLaunchableModel(
+            installed: [band9Identity],
+            location: location,
+            navigationConfigured: true,
+            sender: MeasurementProbeSender()
+        )
+        defer {
+            model.stopNavigation()
+            Task { await model.disconnect() }
+        }
+        model.destinationLatitudeInput = "10.772500"
+        model.destinationLongitudeInput = "106.698000"
+
+        await model.connect(to: candidate)
+        await waitUntil { model.rpkState == .ready }
+
+        // Even when the Band ignores a second 20/4 (app already open) and sends no new 20/6,
+        // starting navigation sends 20/4 to wake a closed app and proceeds immediately.
+        let startedAt = ContinuousClock.now
+        await model.startNavigationOpeningBandApplication()
+        let elapsed = startedAt.duration(to: ContinuousClock.now)
+
+        XCTAssertLessThan(elapsed, .seconds(2))
+        XCTAssertTrue(model.isNavigationRunning)
+        XCTAssertFalse(model.isStartingNavigation)
+        let launches = await transport.launchCommands.count
+        XCTAssertEqual(launches, 2)
+        model.stopNavigation()
+        await model.disconnect()
+    }
+
+    func testStartNavigationOpeningBandApplicationStopsImmediatelyWhenNotInstalled() async throws {
+        let (model, transport) = try makeLaunchableModel(installed: [], navigationConfigured: true)
+        defer { Task { await model.disconnect() } }
+        model.destinationLatitudeInput = "10.772500"
+        model.destinationLongitudeInput = "106.698000"
+
+        await model.connect(to: candidate)
+        XCTAssertEqual(model.sessionState, .waitingForRpk)
+        XCTAssertEqual(model.rpkState, .waiting)
+        XCTAssertTrue(model.errorMessage?.contains("Chưa thấy BlueBandMap trên vòng") == true)
+
+        let startedAt = ContinuousClock.now
+        await model.startNavigationOpeningBandApplication()
+        let elapsed = startedAt.duration(to: ContinuousClock.now)
+
+        XCTAssertLessThan(elapsed, .seconds(2), "must not sleep for 8 s when 20/0 proved the RPK is absent")
+        XCTAssertFalse(model.isNavigationRunning)
+        XCTAssertFalse(model.isStartingNavigation)
+        let launches = await transport.launchCommands.count
+        XCTAssertEqual(launches, 0)
+        await model.disconnect()
+    }
+
+    func testStartNavigationOpeningBandApplicationRefusesToLaunchWhenTrustRejected() async throws {
+        let (model, transport) = try makeLaunchableModel(installed: [band9Identity], navigationConfigured: true)
+        defer { Task { await model.disconnect() } }
+        model.destinationLatitudeInput = "10.772500"
+        model.destinationLongitudeInput = "106.698000"
+
+        await model.connect(to: candidate)
+        await waitUntil { model.rpkState == .ready }
+        let launchesBefore = await transport.launchCommands.count
+
+        model.consume(.trustRejected)
+        await model.startNavigationOpeningBandApplication()
+
+        XCTAssertFalse(model.isNavigationRunning)
+        XCTAssertFalse(model.isStartingNavigation)
+        let launchesAfter = await transport.launchCommands.count
+        XCTAssertEqual(launchesAfter, launchesBefore)
+        XCTAssertTrue(model.errorMessage?.contains("Fingerprint RPK") == true)
+        await model.disconnect()
+    }
+
+    private var band9Identity: ThirdPartyAppIdentity {
+        ThirdPartyAppIdentity(
+            packageName: "dev.lordierclaw.bluebandmap.band",
+            fingerprint: Data([0x10, 0x20, 0x30])
+        )
+    }
+
+    private func makeLaunchableModel(
+        installed: [ThirdPartyAppIdentity],
+        location: ForegroundLocationClient? = nil,
+        navigationConfigured: Bool = false,
+        sender: (any RouteCardSessionSending)? = nil
+    ) throws -> (AppModel, LaunchBandTransport) {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "band-launch-" + UUID().uuidString))
+        let authKey = try AuthKey(bytes: Data((0x00..<0x10).map(UInt8.init)))
+        let phoneNonce = Data((0x20..<0x30).map(UInt8.init))
+        let watchNonce = Data((0x30..<0x40).map(UInt8.init))
+        let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
+        let cipher = PickerCipher()
+        let trustStore = PickerTrustStore()
+        let central = LaunchBandCentral()
+        let transport = LaunchBandTransport(
+            keys: keys,
+            phoneNonce: phoneNonce,
+            watchNonce: watchNonce,
+            installed: installed
+        )
+        let session = BandSession(
+            central: central,
+            authenticator: BandAuthenticator(
+                timeout: .seconds(1),
+                nonceGenerator: { phoneNonce },
+                device: AuthDeviceDescriptor(apiLevel: 17, phoneName: "BlueBandMap iPhone", region: "VN"),
+                cipher: cipher
+            ),
+            cipher: cipher,
+            trustedRPKStore: trustStore,
+            transportFactory: { _ in transport }
+        )
+        let model = makeModel(
+            central: PickerCentral(),
+            authMode: .valid(authKey),
+            location: location,
+            navigationConfigured: navigationConfigured,
+            defaults: defaults,
+            sender: sender,
+            session: session
+        )
+        return (model, transport)
+    }
+
     private var candidate: BandCandidate {
         BandCandidate(
             id: UUID(uuidString: "70000000-0000-0000-0000-000000000000")!,
@@ -1156,13 +1310,14 @@ final class AppModelPickerTests: XCTestCase {
         placeTransport: (any MapHTTPTransport)? = nil,
         defaults: UserDefaults = .standard,
         sender: (any RouteCardSessionSending)? = nil,
+        session customSession: BandSession? = nil,
         render: (@MainActor (VietmapSnapshotRequest) async throws -> VietmapSnapshotOutput)? = nil,
         cellRender: @escaping @Sendable (VietmapSnapshotRequest, VietmapSnapshotConfiguration, CorridorCell) async throws -> Data = { _, _, _ in Data() },
         replayFactory: @escaping @MainActor (Bool) -> NavigationReplay = { NavigationReplay(fullFlow: $0) }
     ) -> AppModel {
         let cipher = PickerCipher()
         let trustStore = PickerTrustStore()
-        let session = BandSession(
+        let session = customSession ?? BandSession(
             central: central,
             authenticator: BandAuthenticator(cipher: cipher),
             cipher: cipher,
@@ -1294,7 +1449,7 @@ private actor CellRenderProbe {
 }
 
 private struct PickerAuthKeyStore: AuthKeyStoreProtocol, Sendable {
-    enum Mode: Sendable { case missing, invalid }
+    enum Mode: Sendable { case missing, invalid, valid(AuthKey) }
     enum StoreError: Swift.Error { case invalidStoredValue }
 
     let mode: Mode
@@ -1303,6 +1458,7 @@ private struct PickerAuthKeyStore: AuthKeyStoreProtocol, Sendable {
         switch mode {
         case .missing: return nil
         case .invalid: throw StoreError.invalidStoredValue
+        case let .valid(key): return key
         }
     }
 
@@ -1418,5 +1574,132 @@ private actor ReplacementRouteTransport: MapHTTPTransport {
         if calls == 1 { return response }
         let body = String(decoding: response.body, as: UTF8.self).replacingOccurrences(of: "Đường A", with: "Replacement")
         return MapHTTPResponse(statusCode: 200, headers: ["Content-Type": "application/json"], body: Data(body.utf8))
+    }
+}
+
+private actor LaunchBandCentral: BandCentralProtocol {
+    func scan() async -> AsyncThrowingStream<[BandCandidate], Swift.Error> { AsyncThrowingStream { $0.finish() } }
+    func stopScan() async {}
+    func connect(id: UUID) async throws -> any BandLink { LaunchBandLink() }
+}
+
+private final class LaunchBandLink: BandLink, @unchecked Sendable {
+    let maximumWriteLength = 512
+    func write(_ data: Data) async throws {}
+    func notifications() async -> AsyncThrowingStream<Data, Swift.Error> { AsyncThrowingStream { $0.finish() } }
+    func close() async {}
+}
+
+private actor LaunchBandTransport: BandTransportProtocol {
+    private let keys: SessionKeys
+    private let phoneNonce: Data
+    private let watchNonce: Data
+    private let installed: [ThirdPartyAppIdentity]
+    private let stream: AsyncThrowingStream<BandTransportMessage, Swift.Error>
+    private let continuation: AsyncThrowingStream<BandTransportMessage, Swift.Error>.Continuation
+    private(set) var listRequestCount = 0
+    private(set) var launchCommands: [BandCommand] = []
+
+    init(
+        keys: SessionKeys,
+        phoneNonce: Data,
+        watchNonce: Data,
+        installed: [ThirdPartyAppIdentity]
+    ) {
+        self.keys = keys
+        self.phoneNonce = phoneNonce
+        self.watchNonce = watchNonce
+        self.installed = installed
+        var made: AsyncThrowingStream<BandTransportMessage, Swift.Error>.Continuation!
+        stream = AsyncThrowingStream { made = $0 }
+        continuation = made
+    }
+
+    func configure() async throws {}
+
+    func send(channel: UInt8, opcode: UInt8, body: Data) async throws {
+        guard channel == 1 else { return }
+        let plaintext: Data
+        switch opcode {
+        case 1: plaintext = body
+        case 2: plaintext = try SessionCrypto.cryptCTR(body, key: keys.encryptKey, cipher: PickerCipher())
+        default: return
+        }
+        guard let command = try? BandCommand.decode(plaintext) else { return }
+        switch (command.type, command.subtype) {
+        case (1, 26):
+            let hmac = SessionCrypto.hmacSHA256(message: watchNonce + phoneNonce, key: keys.decryptKey)
+            let authBody = Data([0xFA, 0x01, 0x34, 0x0A, 0x10]) + watchNonce + Data([0x12, 0x20]) + hmac
+            continuation.yield(BandTransportMessage(
+                channel: 1, opcode: 1,
+                body: BandCommand(type: 1, subtype: 26, bodyField: 3, body: authBody).encode()
+            ))
+        case (1, 27):
+            continuation.yield(BandTransportMessage(channel: 1, opcode: 1, body: Data([0x08, 0x01, 0x10, 0x1B])))
+        case (2, 2):
+            continuation.yield(BandTransportMessage(channel: 1, opcode: 1, body: Data([
+                0x08, 0x02, 0x10, 0x02, 0x22, 0x12, 0x1A, 0x10,
+                0x0A, 0x02, 0x53, 0x4E, 0x12, 0x03, 0x31, 0x2E, 0x30,
+                0x18, 0x63, 0x22, 0x03, 0x4D, 0x39, 0x20
+            ])))
+        case (2, 1):
+            continuation.yield(BandTransportMessage(channel: 1, opcode: 1, body: Data([
+                0x08, 0x02, 0x10, 0x01, 0x22, 0x08,
+                0x12, 0x06, 0x0A, 0x04, 0x08, 0x57, 0x10, 0x02
+            ])))
+        case (20, 0):
+            listRequestCount += 1
+            continuation.yield(BandTransportMessage(
+                channel: 1, opcode: 1,
+                body: Self.encodeAppList(installed).encode()
+            ))
+        case (20, 4):
+            launchCommands.append(command)
+            if launchCommands.count == 1,
+               let app = installed.first(where: { $0.packageName == "dev.lordierclaw.bluebandmap.band" }) {
+                continuation.yield(BandTransportMessage(
+                    channel: 1, opcode: 1,
+                    body: Self.encodeStatusRequest(app).encode()
+                ))
+            }
+        default:
+            break
+        }
+    }
+
+    func incoming() async -> AsyncThrowingStream<BandTransportMessage, Swift.Error> { stream }
+    func close() async { continuation.finish() }
+
+    private static func protoVarint(_ value: Int) -> Data {
+        var remaining = UInt64(value)
+        var out = Data()
+        repeat {
+            var byte = UInt8(remaining & 0x7F)
+            remaining >>= 7
+            if remaining != 0 { byte |= 0x80 }
+            out.append(byte)
+        } while remaining != 0
+        return out
+    }
+
+    private static func protoBytes(field: UInt8, _ payload: Data) -> Data {
+        Data([(field << 3) | 2]) + protoVarint(payload.count) + payload
+    }
+
+    private static func encodeAppList(_ identities: [ThirdPartyAppIdentity]) -> BandCommand {
+        var list = Data()
+        for identity in identities {
+            let entry = protoBytes(field: 1, Data(identity.packageName.utf8))
+                + protoBytes(field: 2, identity.fingerprint)
+                + protoBytes(field: 5, Data(identity.packageName.utf8))
+            list.append(protoBytes(field: 1, entry))
+        }
+        return BandCommand(type: 20, subtype: 0, bodyField: 22, body: protoBytes(field: 1, list))
+    }
+
+    private static func encodeStatusRequest(_ identity: ThirdPartyAppIdentity) -> BandCommand {
+        let basicInfo = protoBytes(field: 1, Data(identity.packageName.utf8))
+            + protoBytes(field: 2, identity.fingerprint)
+        return BandCommand(type: 20, subtype: 6, bodyField: 22, body: protoBytes(field: 5, basicInfo))
     }
 }

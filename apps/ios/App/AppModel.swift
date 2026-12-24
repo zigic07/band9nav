@@ -560,17 +560,22 @@ final class AppModel: ObservableObject {
     }
 
     /// Band 9 fork: a Band paired with an iPhone hides third-party app icons, so the phone opens
-    /// BlueBandMap on the Band itself (20/0 list, then 20/4 launch). The Band then sends the usual
-    /// 20/6 handshake, which moves `rpkState` to `.ready`.
+    /// BlueBandMap on the Band itself (20/0 list on first launch, then 20/4 launch). Calling this
+    /// again while connected re-opens the app if the user closed it on the Band; if it is already
+    /// open, the Band ignores 20/4.
     @Published private(set) var isOpeningBandApplication = false
+    @Published private(set) var isStartingNavigation = false
 
-    func openBandApplication() async {
-        guard rpkState != .ready, !isOpeningBandApplication,
-              sessionState == .waitingForRpk || sessionState == .applicationReady else { return }
+    @discardableResult
+    func openBandApplication() async -> BandApplicationLaunchResult? {
+        guard !isOpeningBandApplication,
+              sessionState == .waitingForRpk || sessionState == .applicationReady else { return nil }
         isOpeningBandApplication = true
+        errorMessage = nil
         defer { isOpeningBandApplication = false }
         do {
-            switch try await session.launchApplication() {
+            let result = try await session.launchApplication()
+            switch result {
             case .launched:
                 performanceTrace.record("band.application.launch")
             case .notInstalled:
@@ -578,25 +583,47 @@ final class AppModel: ObservableObject {
             case .noAnswer:
                 errorMessage = "Vòng chưa trả lời lệnh mở app. Bấm “Mở app trên vòng” để thử lại."
             }
+            return result
         } catch {
             errorMessage = "Không gửi được lệnh mở app tới vòng."
+            return nil
         }
     }
 
-    /// Like G Navigation: starting navigation opens the Band app first when it is not running.
+    /// Like G Navigation: starting navigation sends a launch first so BlueBandMap returns to the
+    /// foreground even when the user closed it on the Band while keeping the BLE session alive.
     func startNavigationOpeningBandApplication() async {
-        guard !isNavigationRunning else { return }
-        if rpkState != .ready {
-            await openBandApplication()
+        guard !isNavigationRunning, !isStartingNavigation else { return }
+        if case let .failed(reason) = rpkState {
+            if errorMessage == nil { errorMessage = reason }
+            return
+        }
+        guard sessionState == .waitingForRpk || sessionState == .applicationReady else {
+            startNavigation()
+            return
+        }
+        isStartingNavigation = true
+        defer { isStartingNavigation = false }
+
+        let wasReady = rpkState == .ready
+        if let result = await openBandApplication(), result != .launched {
+            return
+        }
+        guard errorMessage == nil else { return }
+
+        if !wasReady {
             let deadline = ContinuousClock.now + .seconds(8)
-            while rpkState != .ready, sessionState != .idle, ContinuousClock.now < deadline {
+            while rpkState != .ready, sessionState != .idle, errorMessage == nil, ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(200))
             }
             guard rpkState == .ready else {
-                if errorMessage == nil { errorMessage = "BlueBandMap trên vòng chưa sẵn sàng. Hãy thử lại." }
+                if sessionState != .idle, errorMessage == nil {
+                    errorMessage = "BlueBandMap trên vòng chưa sẵn sàng. Hãy thử lại."
+                }
                 return
             }
         }
+        guard sessionState != .idle, rpkState == .ready else { return }
         startNavigation()
     }
 

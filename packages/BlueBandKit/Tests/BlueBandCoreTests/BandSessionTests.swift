@@ -194,6 +194,78 @@ final class BandSessionTests: XCTestCase {
         }
     }
 
+    func testLaunchApplicationReusesKnownIdentityWithoutRelistingAndClearsOnDisconnect() async throws {
+        let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
+        let first = try readyTransport()
+        let second = try readyTransport()
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([first, second]))
+        try await session.connect(candidate: BandCandidate(id: UUID(), name: "Band 9", rssi: -50), authKey: authKey)
+        _ = try await session.requestProofData()
+
+        let initialLaunch = Task { try await session.launchApplication(timeout: .seconds(2)) }
+        await first.waitForSendCount(6)
+        await first.yield(BandTransportMessage(channel: 1, opcode: 1, body: appList([identity]).encode()))
+        let initialResult = try await initialLaunch.value
+        XCTAssertEqual(initialResult, .launched)
+        let countAfterInitial = await first.sentBodies().count
+        XCTAssertEqual(countAfterInitial, 7)
+
+        // A second launch on the same connection must skip 20/0 and send 20/4 directly.
+        let relaunchResult = try await session.launchApplication(timeout: .seconds(2))
+        XCTAssertEqual(relaunchResult, .launched)
+        let sentAfterRelaunch = await first.sentBodies()
+        XCTAssertEqual(sentAfterRelaunch.count, 8)
+        let relaunchCommand = try SessionCrypto.cryptCTR(
+            try XCTUnwrap(sentAfterRelaunch.last), key: keys.encryptKey, cipher: SessionAESBlockCipher())
+        XCTAssertEqual(relaunchCommand, ThirdPartyAppCodec.launch(identity: identity).encode())
+
+        // Disconnecting must clear the cached identity so the next connection queries 20/0 again.
+        await session.disconnect()
+        try await session.connect(candidate: BandCandidate(id: UUID(), name: "Band 9", rssi: -50), authKey: authKey)
+        _ = try await session.requestProofData()
+
+        let nextLaunch = Task { try await session.launchApplication(timeout: .seconds(2)) }
+        await second.waitForSendCount(6)
+        let nextSent = await second.sentBodies()
+        let nextListRequest = try SessionCrypto.cryptCTR(
+            try XCTUnwrap(nextSent.last), key: keys.encryptKey, cipher: SessionAESBlockCipher())
+        XCTAssertEqual(nextListRequest, ThirdPartyAppCodec.appListRequest.encode())
+        await second.yield(BandTransportMessage(channel: 1, opcode: 1, body: appList([]).encode()))
+        let nextResult = try await nextLaunch.value
+        XCTAssertEqual(nextResult, .notInstalled)
+        await session.disconnect()
+    }
+
+    func testLaunchApplicationUsesIdentityLearnedFromStatusRequestWithoutListing() async throws {
+        let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
+        let transport = try readyTransport()
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+        try await session.connect(candidate: BandCandidate(id: UUID(), name: "Band 9", rssi: -50), authKey: authKey)
+        _ = try await session.requestProofData()
+
+        var events = await session.interconnectEvents().makeAsyncIterator()
+        await transport.yield(BandTransportMessage(
+            channel: 1,
+            opcode: 1,
+            body: ThirdPartyAppCodec.statusRequestForTesting(identity).encode()
+        ))
+        await transport.waitForSendCount(6)
+        let connected = await events.next()
+        XCTAssertEqual(connected, .connected)
+        while await session.state() != .applicationReady {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        let result = try await session.launchApplication(timeout: .seconds(2))
+        XCTAssertEqual(result, .launched)
+        let sent = await transport.sentBodies()
+        XCTAssertEqual(sent.count, 7)
+        let launchCommand = try SessionCrypto.cryptCTR(
+            try XCTUnwrap(sent.last), key: keys.encryptKey, cipher: SessionAESBlockCipher())
+        XCTAssertEqual(launchCommand, ThirdPartyAppCodec.launch(identity: identity).encode())
+        await session.disconnect()
+    }
+
     private func appList(_ identities: [ThirdPartyAppIdentity]) -> BandCommand {
         var list = ProtoWriter()
         for identity in identities {

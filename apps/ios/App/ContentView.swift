@@ -81,8 +81,7 @@ struct ContentView: View {
             Section("RPK trust") {
                 LabeledContent("Handshake", value: rpkLabel)
                 LabeledContent("Bản Band đã báo", value: model.observedRPK)
-                if model.rpkState != .ready,
-                   model.sessionState == .waitingForRpk || model.sessionState == .applicationReady {
+                if model.sessionState == .waitingForRpk || model.sessionState == .applicationReady {
                     Button(model.isOpeningBandApplication ? "Đang mở app trên vòng…" : "Mở app trên vòng") {
                         Task { await model.openBandApplication() }
                     }
@@ -180,9 +179,11 @@ struct ContentView: View {
             if navigationIsActive {
                 Button("Dừng điều hướng", role: .destructive) { model.stopNavigation() }
             } else {
-                Button("Bắt đầu điều hướng") { Task { await model.startNavigationOpeningBandApplication() } }
-                    .disabled(model.rpkState != .ready
-                        && model.sessionState != .waitingForRpk && model.sessionState != .applicationReady)
+                Button(model.isStartingNavigation ? "Đang mở app trên vòng…" : "Bắt đầu điều hướng") {
+                    Task { await model.startNavigationOpeningBandApplication() }
+                }
+                .disabled(model.isStartingNavigation || (model.rpkState != .ready
+                    && model.sessionState != .waitingForRpk && model.sessionState != .applicationReady))
             }
             performanceControls
             if !model.navigationDebugEntries.isEmpty {
