@@ -8,6 +8,7 @@ node_modules/
 *.xcodeproj/
 *.xcworkspace/
 apps/ios/Generated/
+apps/ios/Packages/VietMap/VietMap.*
 local/
 captures/raw/
 sign/

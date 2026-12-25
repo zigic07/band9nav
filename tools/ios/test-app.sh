@@ -23,6 +23,6 @@ elif [[ "$scope" != full ]]; then
 fi
 packages="${RUNNER_TEMP:-}/DerivedData/SourcePackages"
 if [[ -d "$packages" ]]; then filters=(-clonedSourcePackagesDirPath "$packages" "${filters[@]}"); fi
-bash "$(dirname "${BASH_SOURCE[0]}")/xcodebuild.sh" -project apps/ios/BlueBandMap.xcodeproj -scheme BlueBandMap \
+"$(dirname "${BASH_SOURCE[0]}")/annotate.sh" xcodebuild -project apps/ios/BlueBandMap.xcodeproj -scheme BlueBandMap \
   -configuration Debug -destination "platform=iOS Simulator,id=$device" -resultBundlePath "$result" \
   CODE_SIGNING_ALLOWED=NO "${filters[@]}"

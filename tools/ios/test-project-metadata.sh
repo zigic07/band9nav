@@ -19,7 +19,8 @@ if grep -Fq 'INFOPLIST_KEY_UIBackgroundModes' "$project"; then
   exit 1
 fi
 grep -Fq 'path: ../../packages/BlueBandKit' "$project"
-grep -Fq 'postGenCommand: bash ../../tools/ios/resolve-packages.sh' "$project"
+grep -Fq 'path: Packages/VietMap' "$project"
+grep -Fq 'postGenCommand: ../../tools/ios/resolve-packages.sh' "$project"
 grep -Fq 'CURRENT_PROJECT_VERSION: 47' "$project"
 grep -Fq 'MARKETING_VERSION: 0.6.0' "$project"
 grep -Fq 'static let version = "0.6.0"' apps/ios/App/BlueBandMapApp.swift

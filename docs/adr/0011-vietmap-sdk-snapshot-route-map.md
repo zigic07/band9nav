@@ -3,6 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-08-31
 **Scope:** Foreground motorcycle navigation on iPhone and Xiaomi Smart Band 10
+**Amended:** 2026-12-25. The library of the same revision is fetched with git into the local package `apps/ios/Packages/VietMap`; see [macOS options](../development/macos-options.md).
 
 ## Decision
 

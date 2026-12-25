@@ -12,7 +12,7 @@ BlueBandMap does not open on a Band 9 with firmware 2.3.98 although the Band lis
 - Keep a message from the Band when the link ends before it can be acknowledged, so that an answer followed by a hang-up is not lost.
 - Answer BlueBandMap when it is already open at connect time. Its request can arrive while the battery and firmware are still being read, and was dropped until now.
 - Save both log files through one dialog. The two dialogs that were chained on the same screen are not supported by SwiftUI.
-- Download the Swift packages right after the Xcode project is generated and try a refused download again. A failed build now names its first errors in a public annotation.
+- Take Vietmap's library from its git repository, at the same revision and checksum as before. GitHub answers 429 (too many requests) for the address in Vietmap's own package, which stopped the macOS builds on 2026-12-25. Other refused downloads are tried again, and a failed build names its first errors in a public annotation.
 - Bump only iOS to `0.6.0 (47)`. RPK remains `0.7.0 (40)`.
 
 ## Band 9 fork: iOS 0.6.0 / RPK 0.7.0 - 2026-12-19

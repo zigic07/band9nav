@@ -4,7 +4,7 @@ options:
   createIntermediateGroups: true
   deploymentTarget:
     iOS: "17.0"
-  postGenCommand: bash ../../tools/ios/resolve-packages.sh
+  postGenCommand: ../../tools/ios/resolve-packages.sh
 
 settings:
   base:
@@ -16,8 +16,7 @@ packages:
   BlueBandKit:
     path: ../../packages/BlueBandKit
   VietMap:
-    url: https://github.com/vietmap-company/maps-sdk-ios.git
-    revision: 649eabcb21a36c3d0cfd871c07ccea641924fcdd
+    path: Packages/VietMap
 
 targets:
   BlueBandMap:
