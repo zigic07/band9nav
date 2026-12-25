@@ -123,6 +123,17 @@ run test-app.sh --fail "/app/Tests/ModelTests.swift:12: error: -[Tests testBatte
 [[ "$code" == 74 && $(annotations error) == 1 ]] || fail 'a failed test must fail the script and be reported'
 grep '^::error' <<<"$output" | grep -q 'ModelTests.swift:12.*57%25' || fail 'the failed test must be named in the annotation'
 
+run test-app.sh --fail "/app/App/Finder.swift:9:10: warning: this method nearly matches an optional requirement
+    func locationManager(_ manager: Manager, didFailWithError error: Swift.Error) {
+/app/App/Finder.swift:12:5: error: cannot find 'finder' in scope
+Swift/Optional.swift:3: Fatal error: Unexpectedly found nil
+clang: error: linker command failed
+error: no such module 'VietMap'
+  fatal: early EOF" SIMULATOR "$result" full
+reasons=$(grep '^::error' <<<"$output")
+[[ "$reasons" != *didFailWithError* ]] || fail 'the source line below a warning is not an error'
+[[ $(grep -o '%0A' <<<"$reasons" | wc -l) == 4 ]] || fail 'every kind of error line must be reported'
+
 export RUNNER_TEMP="$work/runner"
 run resolve-packages.sh
 grep -q -- "-derivedDataPath $RUNNER_TEMP/DerivedData" "$work/calls" || fail 'the workflows build in this folder'

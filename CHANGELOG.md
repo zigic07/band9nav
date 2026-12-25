@@ -10,6 +10,7 @@ Corrects messages and log lines that named the wrong reason. Connections, sign-i
 - Log `launch result=failed reason=disconnected` when the connection ends before the app list arrives, another app's sign-in while ours waits for its answer, and in `answered=` only the questions that the Band did not refuse.
 - Try a library download again also when the connection breaks, and report a library as not downloaded only after a refused or broken download.
 - Correct how to read the log after a failed activation, and add the first hardware log (ADR 0025).
+- Give the simulator tests up to 60 s for the exported trace, because the disk of a loaded runner needed more than 10 s, and keep source lines out of the public error annotation.
 - Bump only iOS to `0.6.0 (48)`. RPK remains `0.7.0 (40)`.
 
 ## Band 9 fork: iOS 0.6.0 (47) - 2026-12-25

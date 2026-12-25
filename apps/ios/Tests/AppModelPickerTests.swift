@@ -113,9 +113,7 @@ final class AppModelPickerTests: XCTestCase {
         await waitUntil { await sender.requests.count == 2 }
         try await answerAutomaticDiagnostics(model, sender: sender)
         await waitUntil({ await sender.navigationUpdates.contains { $0["status"] == .string(status) } }, timeout: .seconds(5))
-        // Export includes fsync on the simulator host. Its disk latency is not
-        // the GPS-to-display target; retain a bound without a two-second disk race.
-        await waitUntil({ model.preparedPerformanceTrace != nil }, timeout: .seconds(8))
+        await waitUntil({ model.preparedPerformanceTrace != nil }, timeout: Self.exportTimeout)
         await diagnoseMissingAutomaticExport(model)
         XCTAssertFalse(model.isNavigationRunning)
         XCTAssertEqual(model.navigationState, .failed("TEST_NAV_DELIVERY_FAILED"))
@@ -171,7 +169,7 @@ final class AppModelPickerTests: XCTestCase {
         try await answerAutomaticDiagnostics(model, sender: sender)
         XCTAssertTrue(model.isNavigationRunning)
         await waitUntil({ await sender.requests.count == 6 }, timeout: .seconds(12))
-        await waitUntil({ model.preparedPerformanceTrace != nil }, timeout: .seconds(10))
+        await waitUntil({ model.preparedPerformanceTrace != nil }, timeout: Self.exportTimeout)
         XCTAssertFalse(model.isNavigationRunning)
         XCTAssertEqual(model.navigationState, .failed("TEST_BAND_DIAGNOSTICS_TIMEOUT"))
         let text = String(decoding: try XCTUnwrap(model.preparedPerformanceTrace, model.automaticTestStatus), as: UTF8.self)
@@ -1690,8 +1688,9 @@ final class AppModelPickerTests: XCTestCase {
         await task.value
     }
 
-    /// Trace export syncs a file; loaded CI simulators have taken longer than the 2 s default.
-    private static let exportTimeout: Duration = .seconds(10)
+    /// Trace export syncs a file on the simulator's host, which has taken longer than 10 s on a loaded
+    /// CI runner. No test measures that; the limit only ends the wait for an export that never comes.
+    private static let exportTimeout: Duration = .seconds(60)
 
     private func waitUntil(
         _ condition: @escaping @MainActor () async -> Bool,
