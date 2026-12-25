@@ -1462,6 +1462,26 @@ final class AppModelPickerTests: XCTestCase {
         await model.disconnect()
     }
 
+    /// The connection attempt then continues while the disconnect is waiting.
+    func testDisconnectingAtTheEndOfTheDeviceProofLeavesTheScreenLocked() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], held: ["2/1#1"])
+        let model = try makeActivationModel(link)
+        let connecting = Task { await model.connect(to: candidate) }
+        await waitUntil { await link.isHolding("2/1#1") }
+        await link.release("2/1#1")
+        keepMainActorBusy()
+
+        await model.disconnect()
+        await connecting.value
+
+        XCTAssertEqual(model.sessionState, .idle)
+        XCTAssertEqual(model.rpkState, .locked)
+    }
+
+    private func keepMainActorBusy() {
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
     func testDisconnectingWhileTheListIsAwaitedLeavesNoMessage() async throws {
         let link = LaunchBandScript(installed: [band9Identity], listAnswer: .nothing)
         let model = try makeActivationModel(link)

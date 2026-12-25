@@ -764,6 +764,8 @@ final class AppModel: ObservableObject {
         }
         await closeSession()
         sessionState = .idle
+        // Once more, because a connection attempt that was just ending can have changed it meanwhile.
+        rpkState = .locked
     }
 
     private func closeSession() async {
