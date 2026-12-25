@@ -5,7 +5,8 @@
 Corrects messages and log lines that named the wrong reason. Connections, sign-ins and launches send the same bytes as build 47.
 
 - Say that the link was lost when the Band hangs up before BlueBandMap has answered, instead of "chưa trả lời", "chưa sẵn sàng" or "không gửi được lệnh mở", and stop waiting for the app at once. Show nothing when the owner disconnected.
-- Remove the message about a missing app list or a failed activation when BlueBandMap answers after all.
+- Remove the message about a missing app list or a failed activation when BlueBandMap answers after all, and keep the reason on screen when it is refused.
+- Stop offering navigation, and do not start it, once the owner disconnects. When the Band was out of range, a launch that ended during the disconnect could start navigation without a Band.
 - Do not report BlueBandMap as not installed when the Band refuses to list its apps.
 - Log `launch result=failed reason=disconnected` when the connection ends before the app list arrives, another app's sign-in while ours waits for its answer, and in `answered=` only the questions that the Band did not refuse.
 - Try a library download again also when the connection breaks, and report a library as not downloaded only after a refused or broken download.

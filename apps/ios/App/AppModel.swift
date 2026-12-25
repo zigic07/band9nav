@@ -559,8 +559,7 @@ final class AppModel: ObservableObject {
         if sessionState == .scanning { await stopScan() }
         do {
             try await openSession(with: candidate, key: key)
-            // An app that was already open answers by itself and needs neither list nor launch.
-            if await openBandApplication() == .noAnswer, rpkState == .ready { errorMessage = nil }
+            await openBandApplication()
         } catch {
             await session.disconnect()
             sessionState = .idle
@@ -614,7 +613,8 @@ final class AppModel: ObservableObject {
             case .notInstalled:
                 errorMessage = "Chưa thấy BlueBandMap trên vòng. Hãy cài band9nav-0.7.0.rpk bằng AstroBox rồi kết nối lại."
             case .noAnswer:
-                errorMessage = Self.missingListMessage
+                // An app that is already open answers without the list, or is refused with its own message.
+                if errorMessage == nil, rpkState != .ready { errorMessage = Self.missingListMessage }
             }
             return result
         } catch {
@@ -647,7 +647,7 @@ final class AppModel: ObservableObject {
         defer { isStartingNavigation = false }
 
         let wasReady = rpkState == .ready
-        if let result = await openBandApplication(), result != .launched {
+        if let result = await openBandApplication(), result != .launched, rpkState != .ready {
             return
         }
         guard errorMessage == nil else { return }
@@ -767,12 +767,13 @@ final class AppModel: ObservableObject {
     }
 
     private func closeSession() async {
+        // Closing takes a while when the Band is out of range, and nothing may start for it meanwhile.
+        rpkState = .locked
         stopNavigation()
         sessionState = .disconnecting
         eventTask?.cancel()
         renderCoordinator.disconnected()
         await session.disconnect()
-        rpkState = .locked
     }
 
     func startAutomaticNavigationTest(fullFlow: Bool = false) {

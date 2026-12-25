@@ -53,14 +53,14 @@ Export the Debug log after each case. Its "bandLog" lines show the sign-ins and 
 
 If case 3 fails, read the log in this order:
 
-1. No `tx 20/4` after the `visit` line: BlueBandMap was not opened again. The `launch` line or the failed `signIn` line gives the reason. With `launch result=noAnswer`, an `rx 20/0 appList status=N` next to it means that the Band refused to list its apps.
+1. No `tx 20/4` after the `visit` line: BlueBandMap was not opened again. The lines written after the `visit` line give the reason: `launch`, `link result=lost`, `refused 20/6 reason=fingerprintMismatch`, or a failed `signIn`, `deviceProof`, 20/0 or 20/4. With `launch result=noAnswer`, an `rx 20/0 appList status=N` next to it means that the Band refused to list its apps.
 2. `rx 1/26` or `rx 1/27`: another app on the iPhone, such as Mi Fitness, signed in over this session. Close it completely and repeat the case.
 3. `rx 20/6` with another package after the `tx 20/4` that follows the `visit` line: the Band opened that app instead. Only before that `tx 20/4`: that app was already open on the Band, so the log does not tell what the launch did. Close it on the Band and repeat the case.
 
 Then the Android lines tell what the case proves:
 
 - Unless the log says `confirm=false` or `errorCode`: `confirm=true`, or `answered=` with at least one packet type in the `visit` line, means that the Band accepted the Android sign-in, so the identity is probably not the cause.
-- `result=ok` without `confirm` and with `answered=none`, `linkLost` while the Band was near, or `unanswered`: the Band received the identity but did not say whether it accepts it. This is weak evidence only. Compare it with the `identity=iOS` line of the same log.
+- `result=ok` without `confirm` and with `answered=none`, or a `signIn` line with `reason=linkLost` while the Band was near, or with `reason=unanswered`: the Band received the identity but did not say whether it accepts it. This is weak evidence only. Compare it with the `identity=iOS` line of the same log.
 - `confirm=false`, `errorCode`, or `result=failed` with another reason: the Band did not take the Android identity, so the case proves nothing about it. `unreachable` means that no Bluetooth link was ready within 20 s, because the Band was out of range or its services did not answer; `timeout` means that the Band did not answer before the identity was sent, for example because another app held its session.
 
 ## First hardware log

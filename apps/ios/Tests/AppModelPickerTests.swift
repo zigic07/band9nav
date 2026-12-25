@@ -1404,6 +1404,64 @@ final class AppModelPickerTests: XCTestCase {
         await model.disconnect()
     }
 
+    /// The goodbye to a Band that is just out of range takes a while, and the launch can end before it.
+    func testDisconnectingWhileNavigationOpensTheAppDoesNotStartNavigation() async throws {
+        for failure in [nil, BandBLEError.closed] {
+            let link = LaunchBandScript(installed: [band9Identity], held: ["20/4#2", "20/7#2"])
+            let model = try makeActivationModel(link, navigationConfigured: true)
+            defer { model.stopNavigation() }
+            await model.connect(to: candidate)
+            await waitUntil { model.rpkState == .ready }
+            let starting = Task { await model.startNavigationOpeningBandApplication() }
+            await waitUntil { await link.isHolding("20/4#2") }
+            let disconnecting = Task { await model.disconnect() }
+            await waitUntil { await link.isHolding("20/7#2") }
+            XCTAssertEqual(model.rpkState, .locked, "the screen must not offer to start navigation meanwhile")
+
+            await link.release("20/4#2", failure: failure)
+            await starting.value
+
+            XCTAssertFalse(model.isNavigationRunning, "launch write: \(failure.map { "\($0)" } ?? "confirmed")")
+            XCTAssertNil(model.errorMessage)
+            await link.release("20/7#2")
+            await disconnecting.value
+            XCTAssertEqual(model.sessionState, .idle)
+        }
+    }
+
+    func testNavigationStartsWhenTheAppAnswersWhileTheListIsAwaited() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], listAnswer: .refusal, held: ["20/0#2"])
+        let model = try makeActivationModel(link, navigationConfigured: true)
+        defer { model.stopNavigation() }
+        await model.connect(to: candidate)
+        XCTAssertTrue(model.errorMessage?.contains("danh sách app") == true, model.errorMessage ?? "nil")
+        let starting = Task { await model.startNavigationOpeningBandApplication() }
+        await waitUntil { await link.isHolding("20/0#2") }
+
+        model.consume(.connected)
+        await link.release("20/0#2")
+        await starting.value
+
+        XCTAssertTrue(model.isNavigationRunning)
+        XCTAssertNil(model.errorMessage)
+        model.stopNavigation()
+        await model.disconnect()
+    }
+
+    func testARefusalWhileTheListIsAwaitedStaysOnScreen() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], listAnswer: .refusal, held: ["20/0#1"])
+        let model = try makeActivationModel(link)
+        let connecting = Task { await model.connect(to: candidate) }
+        await waitUntil { await link.isHolding("20/0#1") }
+
+        model.consume(.trustRejected)
+        await link.release("20/0#1")
+        await connecting.value
+
+        XCTAssertTrue(model.errorMessage?.contains("Fingerprint RPK") == true, model.errorMessage ?? "nil")
+        await model.disconnect()
+    }
+
     func testDisconnectingWhileTheListIsAwaitedLeavesNoMessage() async throws {
         let link = LaunchBandScript(installed: [band9Identity], listAnswer: .nothing)
         let model = try makeActivationModel(link)
@@ -1544,7 +1602,8 @@ final class AppModelPickerTests: XCTestCase {
         _ script: LaunchBandScript,
         androidHold: Duration = .milliseconds(30),
         settle: Duration = .milliseconds(1),
-        answerLimit: Duration = .seconds(5)
+        answerLimit: Duration = .seconds(5),
+        navigationConfigured: Bool = false
     ) throws -> AppModel {
         let authKey = try AuthKey(bytes: Data((0x00..<0x10).map(UInt8.init)))
         let phoneNonce = LaunchBandScript.phoneNonce
@@ -1561,16 +1620,26 @@ final class AppModelPickerTests: XCTestCase {
             trustedRPKStore: PickerTrustStore(),
             transportFactory: { _ in ScriptedBandTransport(script: script) }
         )
-        return makeModel(
+        let model = makeModel(
             central: PickerCentral(),
             authMode: .valid(authKey),
+            location: navigationConfigured ? ForegroundLocationClient(
+                manager: TestLocationManager(), makeBackgroundActivity: { nil }, servicesEnabled: { true }
+            ) : nil,
+            navigationConfigured: navigationConfigured,
             defaults: try XCTUnwrap(UserDefaults(suiteName: "band-activation-" + UUID().uuidString)),
+            sender: navigationConfigured ? MeasurementProbeSender() : nil,
             session: session,
             activation: BandActivationTiming(
                 androidHold: androidHold, settle: settle,
                 linkLimit: .seconds(2), answerLimit: answerLimit
             )
         )
+        if navigationConfigured {
+            model.destinationLatitudeInput = "10.772500"
+            model.destinationLongitudeInput = "106.698000"
+        }
+        return model
     }
 
     private var band9Identity: ThirdPartyAppIdentity {
@@ -2062,6 +2131,9 @@ private actor LaunchBandScript {
     private let isOpenAtConnect: Bool
     /// The command, and which one of its kind, after which the Band ends the link.
     private let hangsUpAfter: (command: String, number: Int)?
+    /// Writes, numbered within their kind like "20/4#2", that the Band confirms only at `release`.
+    private let held: Set<String>
+    private var waiting: [String: CheckedContinuation<Void, Swift.Error>] = [:]
     private var commandCounts: [String: Int] = [:]
     private let keys: SessionKeys
 
@@ -2073,7 +2145,8 @@ private actor LaunchBandScript {
         listAnswer: ListAnswer = .apps,
         appAnswers: Bool = true,
         isOpenAtConnect: Bool = false,
-        hangsUpAfter: (command: String, number: Int)? = nil
+        hangsUpAfter: (command: String, number: Int)? = nil,
+        held: Set<String> = []
     ) {
         self.installed = installed
         self.refusedSignIns = refusedSignIns
@@ -2083,6 +2156,7 @@ private actor LaunchBandScript {
         self.appAnswers = appAnswers
         self.isOpenAtConnect = isOpenAtConnect
         self.hangsUpAfter = hangsUpAfter
+        self.held = held
         keys = try! SessionCrypto.derive(
             authKey: try! AuthKey(bytes: Data((0x00..<0x10).map(UInt8.init))),
             phoneNonce: Self.phoneNonce, watchNonce: Self.watchNonce
@@ -2095,12 +2169,22 @@ private actor LaunchBandScript {
         return true
     }
 
-    func answer(opcode: UInt8, body: Data) throws -> (replies: [Data], hangsUp: Bool) {
+    func isHolding(_ write: String) -> Bool { waiting[write] != nil }
+
+    func release(_ write: String, failure: Swift.Error? = nil) {
+        let continuation = waiting.removeValue(forKey: write)
+        if let failure { continuation?.resume(throwing: failure) } else { continuation?.resume() }
+    }
+
+    func answer(opcode: UInt8, body: Data) async throws -> (replies: [Data], hangsUp: Bool) {
         let plaintext = opcode == 1 ? body
             : try SessionCrypto.cryptCTR(body, key: keys.encryptKey, cipher: PickerCipher())
         let command = try BandCommand.decode(plaintext), name = "\(command.type)/\(command.subtype)"
-        commandCounts[name, default: 0] += 1
-        let hangsUp = hangsUpAfter.map { $0.command == name && $0.number == commandCounts[name] } ?? false
+        let number = commandCounts[name, default: 0] + 1
+        commandCounts[name] = number
+        let write = "\(name)#\(number)"
+        if held.contains(write) { try await withCheckedThrowingContinuation { waiting[write] = $0 } }
+        let hangsUp = hangsUpAfter.map { $0.command == name && $0.number == number } ?? false
         return (try replies(to: command, plaintext: plaintext), hangsUp)
     }
 
