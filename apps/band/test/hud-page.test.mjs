@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import {
@@ -6,6 +7,8 @@ import {
 } from "./helpers/page.mjs"
 import { find, insideCapsule, screen, texts } from "./helpers/screen.mjs"
 
+// The head of a 128 px map piece.
+const CELL = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 128, 0, 0, 0, 128, 8, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 const BEAT = 1000
 // The route runs straight up from the position marker, 10 px wide.
 const ROUTE = { left: 91, right: 101 }
@@ -331,6 +334,70 @@ bandTest("the picture of an earlier ride never comes back, however that ride end
   own.guide({ scene: "last", seq: 1 }, {})
   assert.deepEqual(old(page), ["map", "nav-marker"], "the ride's own picture is shown as before")
 })
+
+bandTest("a ride that ended without a word to the Band leaves no picture either", own => {
+  const { page, connection } = own
+  // An automatic test shows no ride and sends no stop. The Band may also miss that the link was lost.
+  const ends = { "an automatic test": null, "a lost link": { limit: 50, speed: 30 } }
+  const starts = {
+    "guidance": scene => own.guide({ scene: `nav-${scene}`, street: "Lê Lợi" }, { limit: 50, speed: 3 }),
+    "the first status": () => own.say("nav.status", { status: "locating" })
+  }
+  let ride = 0
+  for (const [ended, hud] of Object.entries(ends)) for (const [begun, start] of Object.entries(starts)) {
+    ride += 1
+    own.showMap(`ride-${ride}`)
+    own.guide({ scene: `ride-${ride}`, seq: 1, street: "Hai Bà Trưng" }, hud)
+    assert.deepEqual(old(page), ["map", "nav-marker"])
+    connection.onopen({})
+    start(ride)
+    assert.deepEqual([find(page, "cover").length ? [] : old(page), texts(page)[0]],
+      [[], begun === "guidance" ? "ĐANG TẢI BẢN ĐỒ…" : "ĐANG ĐỊNH VỊ…"], `after ${ended}, begun by ${begun}`)
+    assert.equal(texts(page).includes("Hai Bà Trưng"), false)
+    own.guide({ scene: `nav-${ride}`, seq: 900 + ride, street: "Lê Lợi" }, { limit: 50, speed: 3 })
+    assert.deepEqual([old(page), texts(page).includes("Lê Lợi")], [[], true])
+  }
+})
+
+bandTest("the first picture of a ride stays when an earlier word about the ride comes late", own => {
+  own.say("nav.status", { status: "locating" })
+  own.guide({ scene: "nav-one", seq: 1 }, { limit: 50, speed: 3 })
+  own.showMap()
+  own.guide({ scene: "nav-one", seq: 2 }, { limit: 50, speed: 4 })
+  assert.ok(old(own.page).includes("map"))
+  own.guide({ scene: SCENE, seq: 3 }, { limit: 50, speed: 5 })
+  assert.deepEqual(old(own.page), ["map", "nav-marker"])
+})
+
+for (const breaks of ["a lost link", "a repeated transfer"]) {
+  bandTest(`after ${breaks} a streamed map does not fall back to where it began`, own => {
+    const { page, connection, sent } = own
+    own.showMap()
+    own.say("map.stream.open", { version: 1, scene: SCENE, epoch: "e1" })
+    const data = Buffer.from(CELL).toString("base64")
+    for (let seq = 1; seq <= 6; seq += 1) {
+      own.say("map.stream.view", { epoch: "e1", seq, x: 0, y: seq * 100 })
+      for (const cell of sent.filter(message => message.topic === "map.stream.state").at(-1).body.missing) {
+        own.say("map.cell.begin", { epoch: "e1", cell, bytes: CELL.length, sha256: createHash("sha256").update(CELL).digest("hex") })
+        own.say("map.cell.chunk", { epoch: "e1", cell, offset: 0, data })
+        own.say("map.cell.end", { epoch: "e1", cell })
+        for (const image of page.streamImages.slice()) page.streamImageComplete(image.key, image.uri, image.token)
+      }
+    }
+    own.guide({ scene: SCENE, seq: 1 }, { limit: 50, speed: 30 })
+    const base = () => find(page, "map").map(element => element.style.opacity)
+    assert.deepEqual([page.streamVisible, base()], [true, ["0"]], "600 px further than the picture under the pieces")
+    if (breaks === "a lost link") { connection.onclose({ code: 1006 }); connection.onopen({}) }
+    else {
+      own.say("render.prepare", prepare({ sceneId: "scene-next", preview: preview() }))
+      own.say("render.reset", { runId: RUN, sceneId: "scene-next" })
+    }
+    own.guide({ scene: SCENE, seq: 2 }, { limit: 50, speed: 30 })
+    assert.deepEqual([base(), texts(page)[0]], [[], "ĐANG TẢI BẢN ĐỒ…"])
+    own.showMap("scene-new")
+    assert.deepEqual(base(), ["1"], "the next picture is taken as before")
+  })
+}
 
 bandTest("after an arrival the next ride says at once what it waits for", own => {
   own.showMap()

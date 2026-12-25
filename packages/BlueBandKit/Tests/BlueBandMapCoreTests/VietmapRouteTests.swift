@@ -284,6 +284,54 @@ final class VietmapRouteTests: XCTestCase {
         XCTAssertEqual(try shown(40, 500, 0).distanceMeters, 80, accuracy: 1, "a place far away is no drift")
     }
 
+    /// The rider waits at the side of a wide road, or in a yard, and never on the line of the route.
+    func testARiderWaitingBesideTheRoadStaysBeforeTheTurn() {
+        let light = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 500), Self.meters(120, 500), Self.meters(120, 900)],
+            instructions: [], distanceMeters: 1_020)
+        let yard = RoutePlan(points: [Self.meters(0, 24), Self.meters(0, 50), Self.meters(300, 50)], instructions: [], distanceMeters: 326)
+        let waits: [(RoutePlan, [(Double, Double, Double)])] = [
+            (light, [(8, 470, 6), (8, 485, 1), (8, 485, 0), (11, 487, 0), (15, 490, 0), (20, 497, 0.4), (8, 485, 0)]),
+            (yard, [(20, 24, 0), (22, 27, 0), (25, 30, 0), (28, 36, 0), (22, 26, 0), (10, 24, 1.5), (0, 30, 4), (0, 42, 5)]),
+        ]
+        for (route, fixes) in waits {
+            var tracker = RouteProgressTracker()
+            for (east, north, speed) in fixes {
+                let progress = tracker.update(route: route, location: Self.meters(east, north), horizontalAccuracyMeters: 10, metersPerSecond: speed)
+                XCTAssertEqual(progress.matchedSegmentIndex, 0, "\(east), \(north)")
+                XCTAssertFalse(progress.shouldReroute)
+            }
+        }
+    }
+
+    func testARiderWhoStopsAfterAMissedTurnStillGetsANewRoute() {
+        let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 500), Self.meters(300, 500)], instructions: [], distanceMeters: 800)
+        var tracker = RouteProgressTracker()
+        for (north, speed) in [(480.0, 8.0), (510, 8), (530, 8), (545, 5), (560, 2)] {
+            XCTAssertFalse(tracker.update(route: route, location: Self.meters(0, north), horizontalAccuracyMeters: 5, metersPerSecond: speed).shouldReroute)
+        }
+        let standing = tracker.update(route: route, location: Self.meters(0, 561), horizontalAccuracyMeters: 5, metersPerSecond: 0)
+        XCTAssertTrue(standing.shouldReroute)
+        XCTAssertEqual(standing.distanceFromRouteMeters, 61, accuracy: 1)
+        XCTAssertTrue(tracker.update(route: route, location: Self.meters(1, 561), horizontalAccuracyMeters: 5, metersPerSecond: 0).shouldReroute)
+    }
+
+    /// A divided road: 50 m before the U-turn one fix lies on the other side.
+    func testTheDirectionOfTheRideKeepsTheUTurn() {
+        let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 500), Self.meters(-15, 500), Self.meters(-15, 350), Self.meters(-300, 350)],
+            instructions: [], distanceMeters: 950)
+        var tracker = RouteProgressTracker()
+        func segment(_ east: Double, _ north: Double, _ speed: Double, _ course: Double) -> Int {
+            tracker.update(route: route, location: Self.meters(east, north), horizontalAccuracyMeters: 10,
+                metersPerSecond: speed, courseDegrees: course).matchedSegmentIndex
+        }
+        for (east, north, course) in [(0.0, 320.0, 0.0), (-8, 430, 5), (-11, 441, 350), (-14, 452, 359), (-15, 465, 10), (-2, 473, 0), (0, 490, 0)] {
+            XCTAssertEqual(segment(east, north, 11, course), 0, "\(east), \(north)")
+        }
+        XCTAssertLessThanOrEqual(segment(-8, 503, 2, 270), 1)
+        XCTAssertEqual(segment(-15, 480, 6, 180), 2, "the way back")
+        XCTAssertEqual(segment(-2, 440, 10, 185), 2, "and a fix on the other side does not matter there either")
+    }
+
     func testAShortcutGoesOnWithTheRouteAheadAndOneBadFixDoesNot() {
         // 1,000 m north, 100 m east, 1,000 m back south. The shortcut leaves the first leg after 100 m.
         let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 1_000), Self.meters(100, 1_000), Self.meters(100, 0)],

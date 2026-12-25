@@ -37,7 +37,13 @@ The answer to 20/6 needs the trusted fingerprint, and the Keychain item cannot b
 
 ### Position on the route
 
-Turns can only be announced in time if the iPhone knows where on the route the rider is. Where a route uses a road twice, such as before and after a U-turn, both directions are equally near. The position therefore never goes back and prefers the part just ahead: 10 m further along the route count like 1 m further away from it. After three fixes more than 40 m from the route it also accepts any later part, before the iPhone asks for a new route. While the rider stands, the position stays, because the noise of the GPS could otherwise move it past a corner and show the turn after it.
+Turns can only be announced in time if the iPhone knows where on the route the rider is. Where a route uses a road twice, such as before and after a U-turn, both directions are equally near. The position therefore never goes back and prefers the part just ahead: 10 m further along the route count like 1 m further away from it. After three fixes more than 40 m from the route it also accepts any later part, before the iPhone asks for a new route.
+
+Near a corner the road before it and the one after it are equally near too, and a rider who waits there is often some metres beside the line of the route. The direction of the ride tells them apart: a part of the route at a right angle to it counts 15 m further away, one against it 30 m. It is the mean of the last fixes from 1.5 m/s on, stays while the rider waits, and is forgotten after 25 m without a new one.
+
+Below 1 m/s the position stays until the GPS has moved 25 m from the last fix that was used. Otherwise its noise could move the position past a corner and show the turn after it. A rider who stands at the start of a route is at its beginning, also when the yard lies nearer to another part of it.
+
+These numbers come from a simulation, not from the road. With 5 m of GPS noise, a rider who waited 15 m before a corner and 8 m beside the line lost the turn in half of the runs without the direction, and in 2 to 3 of 100 with it.
 
 A new route is asked for only 20 m from where the last one began. Otherwise a rider beside the road, for example in a car park, would get one after the other at a standstill.
 
@@ -50,6 +56,10 @@ The arrow to a destination outside the map keeps its direction but stays clear o
 ### Stopping
 
 `nav.stop` ends the display whenever navigation ends without arriving. Until now the last picture stayed on the Band and looked like the present place. For the same reason the page drops a picture from before a stop, an arrival or a lost link when guidance begins again, unless that guidance belongs to it.
+
+The Band can miss the end of a ride: an automatic test sends no stop, and a stop or an arrival can get lost with the link. The first status of a ride, `locating`, therefore covers whatever the page shows, and guidance that has no picture yet removes the picture of another ride. The iPhone sends an arrival up to three times, because nothing follows it.
+
+A streamed map moves on from the picture under it, maybe for kilometres. When its pieces are lost with the link, the page drops that picture too.
 
 Stopping while a map was on its way left the link reserved for the cancelled transfer, and the next navigation got no map. The next one now waits for the end of the cancelled one and resets it on the Band.
 

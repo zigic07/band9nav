@@ -1083,6 +1083,7 @@ export default {
       this.transportPerf.pending = 0
     }
     this.perfVisual = false
+    var streamed = this.streamVisible
     this.resetStream()
     this.restorePreparedNavigation()
     this.lifecycleEpoch = this.lifecycleEpoch + 1
@@ -1121,6 +1122,8 @@ export default {
       this.showDiagnostics = true
     }
     if (shouldDelete) this.scheduleDelete(cleanupURI, null, null, cleanupMounted)
+    // The pieces had gone on from the picture under them, maybe for kilometres.
+    if (streamed && this.confirmedMap && !this.destroyed) this.scheduleDelete(this.confirmedMap.uri, null, null)
   },
 
   restorePreparedNavigation() {
@@ -1146,11 +1149,12 @@ export default {
     this.applyHUD({})
   },
 
-  // The cover goes away, or a ride follows one that has arrived and was not covered. A picture from
-  // before stays only if the guidance still belongs to it; that of an earlier ride would pass for
-  // the present place.
+  // The cover goes away, or a ride follows one that ended without a cover. A picture from before stays
+  // only if the guidance still belongs to it; that of an earlier ride would pass for the present place.
+  // "nav-..." is a ride without a picture. Its first one stays when such a message comes late.
   leaveIdle(onMap, scene) {
-    if (!onMap && (this.idle || (this.arrivedScene && this.arrivedScene !== scene))) {
+    if (!onMap && (this.idle || (this.arrivedScene && this.arrivedScene !== scene) ||
+      (scene.indexOf("nav-") === 0 && scene !== this.hudScene))) {
       if (this.pendingPublication) this.mapError(this.pendingPublication.token)
       this.resetStream()
       if (this.confirmedMap) this.scheduleDelete(this.confirmedMap.uri, null, null)
@@ -1413,7 +1417,8 @@ export default {
       var startupLabels = { locating: "ĐANG ĐỊNH VỊ…", gpsLow: "GPS YẾU, ĐANG CHỜ…" }
       if (startupLabels[message.body.status]) {
         this.startupStatus = startupLabels[message.body.status]
-        if (this.arrivedScene) this.showIdle(this.startupStatus)
+        // A ride begins with "locating", whatever became of the one before.
+        if (this.arrivedScene || message.body.status === "locating") this.showIdle(this.startupStatus)
         this.lightScreen(300)
       }
       this.buzz(message.body.buzz)

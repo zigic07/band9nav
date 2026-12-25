@@ -284,22 +284,30 @@ public struct RouteProgress: Equatable, Sendable {
 public struct RouteProgressTracker: Sendable {
     static let offRouteMeters = 40.0
     static let costPerMeterAhead = 0.1
-    static let driftMeters = 15.0
+    static let costAcrossTheRide = 15.0
+    static let standingMetersPerSecond = 1.0
+    static let ridingMetersPerSecond = 1.5
+    static let driftMeters = 25.0
 
     private var lastPointIndex = 0
     private var lastMatchedSegmentIndex = 0
     private var lastMatchedFraction = 0.0
     private var lastMatchedLocation: GeoPoint?
+    private var lastMatchedFix: GeoPoint?
+    private var velocity: (east: Double, north: Double, at: GeoPoint)?
     private var consecutiveOffRouteFixes = 0
 
     public init() {}
 
-    /// - Parameter metersPerSecond: Negative while it is unknown.
+    /// - Parameters:
+    ///   - metersPerSecond: Negative while it is unknown.
+    ///   - courseDegrees: Negative while it is unknown.
     public mutating func update(
         route: RoutePlan,
         location: GeoPoint,
         horizontalAccuracyMeters: Double,
-        metersPerSecond: Double = -1
+        metersPerSecond: Double = -1,
+        courseDegrees: Double = -1
     ) -> RouteProgress {
         guard horizontalAccuracyMeters.isFinite, horizontalAccuracyMeters >= 0, horizontalAccuracyMeters <= 25,
               route.points.count >= 2, location.isValid else {
@@ -313,22 +321,36 @@ public struct RouteProgressTracker: Sendable {
                 status: .gpsLow
             )
         }
+        if lastMatchedFix == nil, GuidancePresentationPolicy.meters(route.points[0], location) <= Self.offRouteMeters {
+            // The route was asked for from here. A yard may lie nearer to the road after the first corner.
+            lastMatchedLocation = route.points[0]
+            lastMatchedFix = location
+        }
         // Waiting at a light a few metres before a corner: the position drifts, the rider does not.
-        // Following it would show the turn after this one.
-        if (0..<0.5).contains(metersPerSecond), let lastMatchedLocation {
-            let drift = GuidancePresentationPolicy.meters(lastMatchedLocation, location)
-            if drift < Self.driftMeters {
-                consecutiveOffRouteFixes = 0
-                return RouteProgress(
-                    pointIndex: lastPointIndex,
-                    matchedSegmentIndex: lastMatchedSegmentIndex,
-                    matchedFraction: lastMatchedFraction,
-                    distanceFromRouteMeters: drift,
-                    matchedLocation: lastMatchedLocation,
-                    shouldReroute: false,
-                    status: .navigating
-                )
-            }
+        // Following it would show the turn after this one. The rider may well stand beside the route, so
+        // the drift counts from the last fix. Too far from the route a new one is due, also at a standstill.
+        if (0..<Self.standingMetersPerSecond).contains(metersPerSecond), consecutiveOffRouteFixes == 0,
+           let lastMatchedLocation, let lastMatchedFix,
+           GuidancePresentationPolicy.meters(lastMatchedFix, location) < Self.driftMeters {
+            return RouteProgress(
+                pointIndex: lastPointIndex,
+                matchedSegmentIndex: lastMatchedSegmentIndex,
+                matchedFraction: lastMatchedFraction,
+                distanceFromRouteMeters: GuidancePresentationPolicy.meters(lastMatchedLocation, location),
+                matchedLocation: lastMatchedLocation,
+                shouldReroute: false,
+                status: .navigating
+            )
+        }
+        lastMatchedFix = location
+        // GPS knows the direction of a rider who moves, and one who then waits still faces it. It tells the
+        // road before a corner from the one after it, and the two sides of a divided road. The mean keeps one
+        // wrong direction in a jam from turning the match around.
+        if (Self.ridingMetersPerSecond..<200).contains(metersPerSecond), (0...360).contains(courseDegrees) {
+            let east = metersPerSecond * sin(courseDegrees * .pi / 180), north = metersPerSecond * cos(courseDegrees * .pi / 180)
+            velocity = velocity.map { (($0.east + east) / 2, ($0.north + north) / 2, location) } ?? (east, north, location)
+        } else if let known = velocity, GuidancePresentationPolicy.meters(known.at, location) >= Self.driftMeters {
+            velocity = nil
         }
         // The match never goes back, and a part of the route further ahead has to be that much closer.
         // Otherwise the way back after a U-turn, a few metres beside the road, would be taken for the way there.
@@ -371,7 +393,13 @@ public struct RouteProgressTracker: Sendable {
         for index in start..<(route.points.count - 1) {
             let floor = index == start ? lastMatchedFraction : 0
             let match = Self.distanceToSegment(location, route.points[index], route.points[index + 1], from: floor)
-            let cost = match.distance + costPerMeterAhead * (ahead + (match.fraction - floor) * match.length)
+            var cost = match.distance + costPerMeterAhead * (ahead + (match.fraction - floor) * match.length)
+            if let velocity {
+                // 1 in the direction of the ride, -1 against it.
+                let size = match.length * max(1, hypot(velocity.east, velocity.north))
+                let along = size > 0 ? (match.east * velocity.east + match.north * velocity.north) / size : 0
+                cost += Self.costAcrossTheRide * (1 - along)
+            }
             if cost < bestCost { best = (index, match.fraction, match.distance); bestCost = cost }
             ahead += (1 - floor) * match.length
         }
@@ -380,7 +408,7 @@ public struct RouteProgressTracker: Sendable {
 
     private static func distanceToSegment(
         _ point: GeoPoint, _ start: GeoPoint, _ end: GeoPoint, from floor: Double
-    ) -> (distance: Double, fraction: Double, length: Double) {
+    ) -> (distance: Double, fraction: Double, length: Double, east: Double, north: Double) {
         let originLatitude = point.latitude * .pi / 180
         let metersPerDegreeLatitude = 111_132.0
         let metersPerDegreeLongitude = 111_320.0 * cos(originLatitude)
@@ -391,6 +419,6 @@ public struct RouteProgressTracker: Sendable {
         let dx = bx - ax, dy = by - ay
         let denominator = dx * dx + dy * dy
         let fraction = denominator == 0 ? floor : max(floor, min(1, -(ax * dx + ay * dy) / denominator))
-        return (hypot(ax + fraction * dx, ay + fraction * dy), fraction, denominator.squareRoot())
+        return (hypot(ax + fraction * dx, ay + fraction * dy), fraction, denominator.squareRoot(), dx, dy)
     }
 }

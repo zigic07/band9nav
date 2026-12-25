@@ -43,17 +43,17 @@ The same `buzz` can arrive more than once. The page plays each `id` once.
 
 | Field | Meaning |
 |---|---|
-| `status` | `locating` and `gpsLow` say why there is no guidance yet. Other values show nothing |
+| `status` | `locating` begins a ride and covers whatever the page shows. `gpsLow` says why there is still no guidance. Other values show nothing |
 | `buzz` | As above, for "Rung thử" |
 | `hello` | `true` asks for a new `system.hello` |
 
-An arrival stays on the screen. The next ride begins with a known status, which covers it.
+An arrival stays on the screen until the next ride. The iPhone does not send `locating` once it has sent guidance.
 
 ## `nav.stop`, iPhone to Band
 
 Empty body. The page covers map and guidance with "ĐÃ DỪNG DẪN ĐƯỜNG" and lets the Band turn its screen off after 15 s.
 
-The next `nav.update` or `render.prepare` takes the cover away, as it does after a lost link. The page then deletes the picture that it had, unless the update is for that picture. It does the same after an arrival when the scene is another one.
+The next `nav.update` or `render.prepare` takes the cover away, as it does after a lost link. The page then deletes the picture that it had, unless the update is for that picture. It does the same after an arrival when the scene is another one, and whenever a scene `nav-…` begins: that is a ride without a picture yet.
 
 ## How long the screen stays lit
 

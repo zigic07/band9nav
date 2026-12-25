@@ -13,10 +13,12 @@ RPK 46 recognised the phone and showed the map on a real Band 9, but the Band we
 - Fix: after a stop in the middle of a map transfer the next navigation got no map.
 - Fix: an update that waited for its acknowledgement could hold back the guidance of the next navigation.
 - Fix: the next turn was hidden behind instructions that only name another street. Screen and vibration now give the next real turn.
-- Fix: where a route uses a road twice, such as around a U-turn, the position could jump to the way back and skip the turn. At a standstill near a corner it could show the turn after it.
+- Fix: where a route uses a road twice, such as around a U-turn, the position could jump to the way back and skip the turn. Waiting near a corner, or starting in a yard beside one, could show the turn after it. The direction of the ride now helps to tell the roads apart.
 - Fix: beside the road, for example in a car park, the app asked for one new route after the other without moving.
 - Fix: after a failed map the next one came only after the rider had moved on.
-- Fix: a ride that followed an arrival or a failure began on the map of the last one.
+- Fix: a ride began on the map of the last one if that one had arrived, failed or been an automatic test, or if the Band had missed its end.
+- Fix: after a lost link in the middle of a ride the Band could show the map of a place far behind.
+- Send an arrival again when the Band has not acknowledged it.
 - Keep the arrow to the destination clear of the signs, the clock and the panel. Shorten long street names from the front ("Đường") instead of cutting their end.
 - Choose a dark or light map, or a view with large text and without a map.
 - "Cấu hình" has the new sections "Giao diện vòng", "Tốc độ" and "Rung", with buttons to try the vibrations.

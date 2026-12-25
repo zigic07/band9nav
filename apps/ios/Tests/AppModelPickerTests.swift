@@ -1850,7 +1850,11 @@ final class AppModelPickerTests: XCTestCase {
         await waitUntil { await ride.sender.updates.count > count }
         let last = await ride.sender.updates.last
         XCTAssertEqual(last?["maneuver"], .string("right"), "the position drifts past the corner, the bike does not")
-        ride.move(0.0012, speed: 5)
+        ride.move(0.00098, 0.00012, speed: 5)
+        await waitUntil { await ride.sender.updates.count > count + 1 }
+        let heading = await ride.sender.updates.last
+        XCTAssertEqual(heading?["maneuver"], .string("right"), "it still heads for the corner")
+        ride.move(0.001, 0.0004, speed: 5, course: 90)
         await waitUntil { await ride.sender.updates.last?["maneuver"] == .string("arrive") }
     }
 
@@ -1898,7 +1902,7 @@ final class AppModelPickerTests: XCTestCase {
         await ride.start(page: "p-1")
         ride.move(0, speed: 5)
         await waitUntil { await ride.sender.updates.count == 1 }
-        await ride.sender.holdUpdates()
+        await ride.sender.hold("nav.update")
         ride.move(0.0001, speed: 5)
         await waitUntil { await ride.sender.updates.count == 2 }
         ride.move(0.0002, speed: 5)
@@ -1906,7 +1910,7 @@ final class AppModelPickerTests: XCTestCase {
         ride.location.locationManager(ride.manager, didFailWithError: NSError(domain: kCLErrorDomain, code: 1))
         await waitUntil { !ride.model.isNavigationRunning }
         await waitUntil { await ride.sender.count("nav.stop") == 1 }
-        await ride.sender.releaseUpdates()
+        await ride.sender.release()
         try await Task.sleep(for: .milliseconds(400))
         let updates = await ride.sender.updates.count
         XCTAssertEqual(updates, 2, "the Band would light up again and show the last turn for minutes")
@@ -2007,16 +2011,14 @@ final class AppModelPickerTests: XCTestCase {
             if arrives { ride.move(0.002, 0.001, speed: 5) }
             else { ride.location.locationManager(ride.manager, didFailWithError: NSError(domain: kCLErrorDomain, code: 1)) }
             await waitUntil { !ride.model.isNavigationRunning }
+            if !arrives { await waitUntil { await ride.sender.count("nav.stop") == 1 } }
             let stops = await ride.sender.count("nav.stop")
             XCTAssertEqual(stops, arrives ? 0 : 1, "an arrival stays on the Band")
             await waitUntil { await ride.sender.updates.last?["status"] == .string(arrives ? "arrived" : "navigating") }
 
-            let count = await ride.sender.updates.count, reasons = await ride.sender.count("nav.status")
+            let count = await ride.sender.updates.count
             ride.model.destinationLatitudeInput = "0.01"
             ride.model.startNavigation()
-            await waitUntil { await ride.sender.count("nav.status") > reasons }
-            let reason = await ride.sender.bodies("nav.status").last?["status"]
-            XCTAssertEqual(reason, .string("locating"), "the first word of the next ride")
             await waitUntil { ride.manager.updating }
             ride.move(0.002, 0.001, speed: 5)
             await waitUntil { await ride.sender.updates.count > count }
@@ -2024,6 +2026,60 @@ final class AppModelPickerTests: XCTestCase {
             XCTAssertEqual(scene?.isMapScene, false, arrives ? "after an arrival" : "after a failure")
             ride.model.stopNavigation()
         }
+    }
+
+    /// Nothing follows an arrival that could make up for a lost one.
+    func testAnArrivalThatTheBandMissedIsSentAgain() async throws {
+        for waits in [false, true] {
+            let ride = try makeRide(render: { _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() })
+            await ride.start(page: "p-1")
+            ride.move(0, speed: 5)
+            await waitUntil { await ride.sender.updates.count == 1 }
+            if waits {
+                await ride.sender.hold("nav.update")
+                ride.move(0.0001, speed: 5)
+                await waitUntil { await ride.sender.updates.count == 2 }
+            }
+            await ride.sender.missUpdates(1)
+            ride.move(0.002, 0.001, speed: 5)
+            await waitUntil { !ride.model.isNavigationRunning }
+            await ride.sender.release()
+            await waitUntil { await ride.sender.updates.count == 3 }
+            let last = await ride.sender.updates.last
+            XCTAssertEqual(last?["status"], .string("arrived"), waits ? "it waited behind the lost one" : "it was the lost one")
+        }
+    }
+
+    func testAnArrivalIsNotSentForeverWhenTheBandIsGone() async throws {
+        let ride = try makeRide(render: { _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() })
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { await ride.sender.updates.count == 1 }
+        await ride.sender.missUpdates(100)
+        ride.move(0.002, 0.001, speed: 5)
+        await waitUntil { await ride.sender.updates.count == 4 }
+        try await Task.sleep(for: .milliseconds(400))
+        let count = await ride.sender.updates.count
+        XCTAssertEqual(count, 4, "three attempts")
+    }
+
+    /// The stop may wait for its answer longer than the next ride for its first position.
+    func testTheFirstWordOfARideDoesNotCoverGuidanceThatWasFaster() async throws {
+        let ride = try makeRide(render: { _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() })
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        await waitUntil { await ride.sender.count("nav.status") == 1 }
+        await ride.sender.hold("nav.stop")
+        ride.model.stopNavigation()
+        await waitUntil { await ride.sender.count("nav.stop") == 1 }
+        ride.model.startNavigation()
+        await waitUntil { ride.manager.updating }
+        ride.move(0, speed: 5)
+        await waitUntil { await ride.sender.updates.count == 1 }
+        await ride.sender.release()
+        try await Task.sleep(for: .milliseconds(100))
+        let words = await ride.sender.count("nav.status")
+        XCTAssertEqual(words, 1)
     }
 
     func testANavigationThatFailsAlsoLetsTheBandRest() async throws {
@@ -2292,9 +2348,9 @@ final class AppModelPickerTests: XCTestCase {
             model.consume(.received(RideSender.hello(page, hidden: hidden)))
         }
 
-        @MainActor func move(_ latitude: Double, _ longitude: Double = 0, speed: Double) {
+        @MainActor func move(_ latitude: Double, _ longitude: Double = 0, speed: Double, course: Double = 0) {
             location.locationManager(manager, didUpdateLocations: [CLLocation(coordinate: .init(latitude: latitude, longitude: longitude),
-                altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: 0, speed: speed, timestamp: Date())])
+                altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: course, speed: speed, timestamp: Date())])
         }
     }
 
@@ -2414,18 +2470,22 @@ private actor RideSender: RouteCardSessionSending {
     func bodies(_ topic: String) -> [[String: JSONValue]] { messages.filter { $0.topic == topic }.map(\.body) }
     func count(_ topic: String) -> Int { bodies(topic).count }
 
-    private var holdsUpdates = false
+    private var heldTopic: String?
     private var held: [CheckedContinuation<Void, Never>] = []
-    func holdUpdates() { holdsUpdates = true }
-    func releaseUpdates() {
-        holdsUpdates = false
+    private var failures = 0
+    func hold(_ topic: String) { heldTopic = topic }
+    func release() {
+        heldTopic = nil
         for continuation in held { continuation.resume() }
         held = []
     }
+    /// The Band does not answer the next guidance messages.
+    func missUpdates(_ count: Int) { failures = count }
 
     func sendAwaitingAcknowledgement(topic: String, body: [String: JSONValue]) async throws -> String {
         messages.append((topic, body))
-        if holdsUpdates, topic == "nav.update" { await withCheckedContinuation { held.append($0) } }
+        if topic == heldTopic { await withCheckedContinuation { held.append($0) } }
+        if topic == "nav.update", failures > 0 { failures -= 1; throw URLError(.timedOut) }
         return try await renderer.sendAwaitingAcknowledgement(topic: topic, body: body)
     }
 

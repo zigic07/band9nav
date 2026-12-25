@@ -1221,7 +1221,7 @@ final class AppModel: ObservableObject {
             navigationReplay?.follow(route: route)
             var tracker = RouteProgressTracker()
             var progress = tracker.update(route: route, location: first.geoPoint,
-                horizontalAccuracyMeters: first.horizontalAccuracy, metersPerSecond: first.speed)
+                horizontalAccuracyMeters: first.horizontalAccuracy, metersPerSecond: first.speed, courseDegrees: first.course)
             var selection = GuidancePresentationPolicy.select(
                 route: route,
                 progress: progress,
@@ -1260,7 +1260,8 @@ final class AppModel: ObservableObject {
                     lastMapPosition = nil
                 }
                 progress = tracker.update(route: route, location: location.geoPoint,
-                    horizontalAccuracyMeters: location.horizontalAccuracy, metersPerSecond: location.speed)
+                    horizontalAccuracyMeters: location.horizontalAccuracy, metersPerSecond: location.speed,
+                    courseDegrees: location.course)
                 let goodFix = location.horizontalAccuracy >= 0 && location.horizontalAccuracy <= 25
                 if goodFix { lastGoodLocation = location.geoPoint }
                 let displayedLocation = goodFix ? location.geoPoint : lastGoodLocation
@@ -1376,6 +1377,8 @@ final class AppModel: ObservableObject {
         Task { @MainActor [weak self] in
             await ended?.value
             guard self?.navigationGeneration == generation else { return }
+            // Guidance may have been faster than the answer to the stop. This would cover it again.
+            guard self?.latestFix == nil || self?.showsRide != true else { return }
             _ = try? await sender.sendAwaitingAcknowledgement(topic: "nav.status", body: message)
         }
     }
@@ -2417,7 +2420,7 @@ final class AppModel: ObservableObject {
             guard owner == updateOwner, !Task.isCancelled else { throw CancellationError() }
         }
         defer { if owner == updateOwner { updateTask = nil } }
-        var next: NavigationUpdate? = first
+        var next: NavigationUpdate? = first, attempts = 3
         while let update = next, !Task.isCancelled, owner == updateOwner {
             do {
                 let sentAt = ProcessInfo.processInfo.systemUptime
@@ -2433,6 +2436,7 @@ final class AppModel: ObservableObject {
                 try checkOwner()
             } catch {
                 guard owner == updateOwner else { return }
+                let latest = updateCoalescer.completed() ?? update
                 updateCoalescer.reset()
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 logNavigation("nav.delivery.failed", "scene=\(update.scene)")
@@ -2440,7 +2444,11 @@ final class AppModel: ObservableObject {
                     failAutomaticLink("TEST_NAV_DELIVERY_FAILED")
                     return
                 }
-                break
+                // The next fix makes up for a lost update, but nothing follows an arrival.
+                attempts -= 1
+                guard latest.status == .arrived, attempts > 0 else { break }
+                next = latest
+                continue
             }
             next = updateCoalescer.completed()
         }
