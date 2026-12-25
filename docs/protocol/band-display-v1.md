@@ -51,6 +51,8 @@ The same `buzz` can arrive more than once. The page plays each `id` once.
 
 Empty body. The page covers map and guidance with "ĐÃ DỪNG DẪN ĐƯỜNG" and lets the Band turn its screen off after 15 s.
 
+The next `nav.update` or `render.prepare` takes the cover away, as it does after a lost link. The page then deletes the picture that it had, unless the update is for that picture.
+
 ## How long the screen stays lit
 
 The page counts down and asks the Band to keep the screen on while time is left:

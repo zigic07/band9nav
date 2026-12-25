@@ -25,10 +25,11 @@ async function band({ connected = true, device = memoryDevice(), connection = {}
   }
   globalThis.clearTimeout = id => timers.delete(id)
   Object.assign(connection, { send({ data, success }) { sent.push(data); if (success) success() } })
-  const page = await loadPage(connection, memoryFile(), BandDate, device)
+  const file = memoryFile()
+  const page = await loadPage(connection, file, BandDate, device)
   if (connected) connection.onopen({})
   return {
-    page, sent, device, connection,
+    page, sent, device, connection, file,
     say(topic, body, id = `i-${nextMessage++}`) {
       connection.onmessage({ data: JSON.stringify(envelope(id, topic, body)) })
       return id
@@ -292,8 +293,61 @@ bandTest("an ended guidance takes the old map, signs and warnings off the screen
   own.say("nav.status", { status: "locating" })
   assert.deepEqual(texts(page), ["ĐANG ĐỊNH VỊ…", "20:07"])
   own.guide({ distanceM: 90, street: "Lê Lợi" }, { limit: 60, speed: 12 })
-  assert.deepEqual(texts(page).filter(text => text !== "© Vietmap"), ["90 m", "Lê Lợi", "60", "12", "km/h", "20:07"])
+  assert.deepEqual(texts(page), ["ĐANG TẢI BẢN ĐỒ…", "90 m", "Lê Lợi", "60", "12", "km/h", "20:07"])
+  assert.deepEqual(old(page), [], "the picture belongs to another ride")
 })
+
+// What is left of a picture on the screen.
+function old(page) {
+  return screen(page).filter(element => ["map", "stream-cell", "nav-marker", "nav-destination"].includes(element.name)).map(element => element.name)
+}
+
+bandTest("the picture of an earlier ride never comes back, however that ride ended", own => {
+  const { page, connection } = own
+  const ends = {
+    "a stop": () => own.say("nav.stop", {}),
+    "a lost phone": () => { connection.onclose({ code: 1000 }); connection.onopen({}) }
+  }
+  const starts = {
+    "guidance": scene => own.guide({ scene: `nav-${scene}` }, { limit: 50, speed: 3 }),
+    "a picture on its way": scene => own.say("render.prepare", prepare({ sceneId: `next-${scene}`, preview: preview() }))
+  }
+  let ride = 0
+  for (const [ended, end] of Object.entries(ends)) for (const [begun, start] of Object.entries(starts)) {
+    ride += 1
+    own.showMap(`ride-${ride}`)
+    own.guide({ scene: `ride-${ride}`, seq: 1, destinationMode: "visible", destinationX: 96, destinationY: 120 }, { limit: 50, speed: 30 })
+    assert.deepEqual(old(page), ["map", "nav-destination", "nav-marker"])
+    end()
+    assert.equal(find(page, "cover").length, 1)
+    start(ride)
+    assert.deepEqual([old(page), texts(page)[0]], [[], "ĐANG TẢI BẢN ĐỒ…"], `after ${ended}, begun by ${begun}`)
+    if (begun !== "guidance") own.say("render.cancel", { runId: RUN, sceneId: `next-${ride}` })
+  }
+  own.showMap("last")
+  own.guide({ scene: "last", seq: 1 }, {})
+  assert.deepEqual(old(page), ["map", "nav-marker"], "the ride's own picture is shown as before")
+})
+
+for (const late of [false, true]) {
+  bandTest(`a picture that is ready only after the stop${late ? " and the next start" : ""} stays out of the next ride`, own => {
+    const { page, file } = own
+    own.say("render.prepare", prepare({ preview: preview() }))
+    own.say("map.asset.begin", begin())
+    own.say("map.asset.chunk", { asset: ASSET, run: RUN, scene: SCENE, offset: 0, data: Buffer.from(BYTES).toString("base64") })
+    own.say("map.asset.end", { asset: ASSET, run: RUN, scene: SCENE })
+    const { token } = page.pendingPublication
+    own.say("nav.stop", {})
+    if (!late) page.mapComplete(token)
+    assert.deepEqual(texts(page), ["ĐÃ DỪNG DẪN ĐƯỜNG", "20:07"])
+    own.guide({ scene: "nav-next", distanceM: 90 }, {})
+    if (late) page.mapComplete(token)
+    assert.deepEqual([old(page), texts(page)], [[], ["ĐANG TẢI BẢN ĐỒ…", "90 m", "Road", "20:07"]])
+    assert.equal(file.storage.size, 0, "its file is gone")
+    own.showMap("next")
+    assert.deepEqual(old(page), ["map", "nav-destination", "nav-marker"], "the next picture is taken as before")
+  })
+}
 
 bandTest("a lost phone leaves no guidance behind", own => {
   const { page } = own
@@ -353,7 +407,8 @@ bandTest("the display for later stages: riding without a route, a notice, larger
 bandTest("the turn panel leaves the position marker free and fits the rounded end of the screen", own => {
   const { page } = own
   own.showMap()
-  own.guide({ scene: SCENE, seq: 1, distanceM: 1250, street: "Đường Nguyễn Huệ" }, { trip: "1 giờ 05 phút · 32,4 km" })
+  const trip = "1 giờ 05 phút · 32,4 km"
+  own.guide({ scene: SCENE, seq: 1, distanceM: 1250, street: "Đường Nguyễn Huệ" }, { trip })
   const box = name => find(page, name)[0].box
   const marker = box("nav-marker"), panel = box("panel")
   assert.ok(panel.top >= marker.top + marker.height, "the panel covers the position marker")
@@ -364,7 +419,9 @@ bandTest("the turn panel leaves the position marker free and fits the rounded en
   assert.ok(box("nav-arrow").top + 9 >= panel.top + 4 && box("nav-arrow").top + 47 <= box("nav-street").top + 2)
   // Fonts leave more or less room above their letters. These are the outermost edges of a line with
   // accents and descenders, in letter sizes below the top of its box, in Roboto and in MiSans.
-  for (const [above, below] of [[0.1, 1.14], [0.22, 1.27]]) {
+  const names = ["A", "Lê Lợi", "Đường Nguyễn Huệ", "Trần Quý Cáp", "Đường Nguyễn Thị Minh Khai", "Đường Cao tốc Hà Nội - Hải Phòng"]
+  for (const street of names) for (const large of [false, true]) for (const [above, below] of [[0.1, 1.14], [0.22, 1.27]]) {
+    own.guide({ scene: SCENE, seq: page.navSequence + 1, distanceM: 1250, street }, { trip, large })
     const ink = name => {
       const size = Number.parseFloat(find(page, name)[0].style["font-size"])
       // A distance has neither accents nor descenders.
@@ -374,8 +431,11 @@ bandTest("the turn panel leaves the position marker free and fits the rounded en
     const rows = ["nav-distance", "nav-street", "nav-trip", "attribution"]
     rows.forEach((name, row) => {
       if (row) assert.ok(ink(rows[row - 1])[1] <= ink(name)[0] + 0.5, `${rows[row - 1]} runs into ${name}`)
-      const { left, width } = box(name)
-      for (const x of [left, left + width]) assert.ok(insideCapsule(x, ink(name)[1], 3), `${name} is cut off by the rounded end`)
+      // The middle of the box is the middle of the screen, and a letter takes 0.6 of its size at most on average.
+      const { left, width } = box(name), { text, style } = find(page, name)[0]
+      const half = name === "nav-distance" ? width / 2 : Math.min(width, 0.6 * Number.parseFloat(style["font-size"]) * text.length) / 2
+      for (const x of [left + width / 2 - half, left + width / 2 + half])
+        assert.ok(insideCapsule(x, ink(name)[1], 3), `${name} of ${street} is cut off by the rounded end`)
     })
   }
   // Five bold characters, the colon narrow, in the middle of a tab that hangs from the upper edge.
@@ -394,6 +454,57 @@ bandTest("a long street name gets smaller letters instead of losing its end", ow
     return Number.parseFloat(find(own.page, "nav-street")[0].style["font-size"])
   })
   assert.ok(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] >= 13, `${sizes}`)
+  // The provider writes "Đường" before most names. Before a proper name it is the first to go, but "30 Tháng 4"
+  // alone would be a date. Dots say that something is missing.
+  for (const [street, expected] of [
+    ["Đường A", "Đường A"], ["Đường Lê Hồng Phong", "Lê Hồng Phong"], ["Đường Nguyễn Thị Minh Khai", "Nguyễn Thị Minh Khai"],
+    ["Đường 30 Tháng 4", "Đường 30 Tháng 4"], ["Đường nội bộ", "Đường nội bộ"], ["Đường tránh Quốc lộ 1A", "tránh Quốc lộ 1A"],
+    ["Đường Nam Kỳ Khởi Nghĩa", "Nam Kỳ Khởi Nghĩa"], ["Đường Vành đai 3 - Trên cao", "Vành đai 3 - Trên…"], ["Đường Cao tốc Hà Nội - Hải Phòng", "Cao tốc Hà Nội…"], ["", ""]
+  ]) {
+    own.guide({ street }, {})
+    const shown = find(own.page, "nav-street")[0]
+    assert.equal(shown.text || "", expected)
+    // Bold letters of street names are on average 0.55 em wide.
+    assert.ok(expected.length * 0.55 * Number.parseFloat(shown.style["font-size"]) <= shown.box.width, `${expected} does not fit`)
+  }
+  // The text view has two lines, which break between words.
+  for (const [street, expected] of [
+    ["Đường Trần Phú", "Đường Trần Phú"], ["Đường Nguyễn Thị Minh Khai", "Nguyễn Thị Minh Khai"],
+    ["Đường 30 Tháng 4", "Đường 30 Tháng 4"], ["Đường tránh Quốc lộ 1A", "Đường tránh Quốc lộ 1A"],
+    ["Đường Cao tốc Hà Nội - Hải Phòng", "Cao tốc Hà Nội - Hải Phòng"],
+    ["Hẻm 120 Đường Nguyễn Thiện Thuật", "Hẻm 120 Đường Nguyễn Thiện…"]
+  ]) {
+    own.guide({ street }, { view: "text" })
+    const shown = find(own.page, "big-street")[0], room = shown.box.width / (0.62 * Number.parseFloat(shown.style["font-size"]))
+    assert.equal(shown.text, expected)
+    const lines = expected.split(" ").reduce(([last, ...done], word) =>
+      last && last.length + 1 + word.length > room ? [word, last, ...done] : [`${last} ${word}`.trim(), ...done], [""])
+    assert.ok(lines.length <= 2, `${lines.reverse().join(" / ")} needs a third line`)
+  }
+})
+
+bandTest("nothing covers the arrow to a destination outside the map", own => {
+  const { page } = own
+  own.showMap()
+  const corners = [-12, 12].flatMap(dx => [-12, 12].map(dy => [dx, dy]))
+  for (let angle = 0; angle < 360; angle += 5) {
+    // The phone names the last place on the way to the destination that has room for the whole arrow,
+    // in the round ends with 12 px to spare.
+    const place = reach => [96 + reach * Math.sin(angle * Math.PI / 180), 353 - reach * Math.cos(angle * Math.PI / 180)].map(Math.round)
+    const hasRoom = ([x, y]) => corners.every(([dx, dy]) => insideCapsule(x + dx, y + dy, y + dy < 96 || y + dy > 393 ? 12.5 : 0))
+    let reach = 40
+    while (hasRoom(place(reach + 1))) reach += 1
+    const [x, y] = place(reach)
+    own.guide({ scene: SCENE, seq: angle + 1, destinationMode: "edge", destinationX: x, destinationY: y }, { limit: 50, speed: 34 })
+    const arrow = find(page, "nav-destination")[0]
+    assert.equal(arrow.source, `/common/destination-edge-${Math.round(angle / 45) % 8}.png`, `the arrow for ${angle}° points elsewhere`)
+    for (const element of screen(page).filter(element => ["clock", "sign", "panel", "nav-marker"].includes(element.name))) {
+      const apart = arrow.box.left >= element.box.left + element.box.width || arrow.box.left + arrow.box.width <= element.box.left ||
+        arrow.box.top >= element.box.top + element.box.height || arrow.box.top + arrow.box.height <= element.box.top
+      assert.ok(apart, `the ${element.name} covers the arrow for ${angle}°`)
+    }
+    assert.ok(corners.every(([dx, dy]) => insideCapsule(arrow.box.left + 12 + dx, arrow.box.top + 12 + dy, 0)), `the arrow for ${angle}° is cut off`)
+  }
 })
 
 bandTest("the phone's present trouble replaces the trip line", own => {

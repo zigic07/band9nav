@@ -595,6 +595,27 @@ final class AppModelPickerTests: XCTestCase {
         }
     }
 
+    func testTheAttributionIsReadableOnTheDarkAndOnTheLightPreview() throws {
+        let viewport = try CorridorViewport(x: 0, y: 0)
+        for (isLight, ground) in [(false, UInt8(14)), (true, UInt8(241))] {
+            let provider = try XCTUnwrap(CGDataProvider(data: Data((0..<128 * 128).flatMap { _ in [ground, ground, ground, UInt8(255)] }) as CFData))
+            let pixels = try XCTUnwrap(CGImage(width: 128, height: 128, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: 512, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+            let images = Dictionary(uniqueKeysWithValues: viewport.visibleCells.map { ($0, UIImage(cgImage: pixels)) })
+            let renderer = ImageRenderer(content: CorridorPreviewView(viewport: viewport, images: images, isLight: isLight))
+            renderer.scale = 3
+            let text = try XCTUnwrap(renderer.uiImage?.cgImage?.cropping(to: CGRect(x: 180, y: 1_350, width: 216, height: 60)))
+            var rgba = [UInt8](repeating: 0, count: 216 * 60 * 4)
+            let context = try XCTUnwrap(CGContext(data: &rgba, width: 216, height: 60, bitsPerComponent: 8, bytesPerRow: 216 * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(text, in: CGRect(x: 0, y: 0, width: 216, height: 60))
+            let contrast = stride(from: 0, to: rgba.count, by: 4).map { abs(Int(rgba[$0]) - Int(ground)) }.max() ?? 0
+            XCTAssertGreaterThan(contrast, 120, isLight ? "light" : "dark")
+        }
+    }
+
     func testCorridorConsumesGPSInBackgroundWithoutFullFrameReloads() async throws {
         let manager = TestLocationManager()
         let location = ForegroundLocationClient(manager: manager, makeBackgroundActivity: { nil }, servicesEnabled: { true })
@@ -1802,6 +1823,109 @@ final class AppModelPickerTests: XCTestCase {
         XCTAssertNil(object(next?["hud"])?["buzz"], "the Band has acknowledged the vibration")
     }
 
+    func testTheTurnBehindAChangeOfTheRoadNameIsShownAndAnnounced() async throws {
+        let ride = try makeRide(routeTransport: NameChangeRouteTransport())
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0.0004, speed: 5)
+        await waitUntil { await !ride.sender.updates.isEmpty }
+        await waitUntil { await ride.sender.count("render.prepare") == 1 }
+        let update = await ride.sender.updates.first, prepare = await ride.sender.bodies("render.prepare").first
+        for shown in [update, object(prepare?["preview"])] {
+            XCTAssertEqual(shown?["maneuver"], .string("right"))
+            XCTAssertEqual(shown?["distanceM"], .number(178), "67 m to the new name and 111 m from there")
+            XCTAssertEqual(shown?["street"], .string("Đường C"))
+        }
+        XCTAssertEqual(object(object(update?["hud"])?["buzz"])?["pattern"], .string("ll"))
+    }
+
+    func testWaitingBeforeACornerKeepsItsTurnOnTheBand() async throws {
+        let ride = try makeRide(render: { _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() })
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0.00095, speed: 5)
+        await waitUntil { await ride.sender.updates.last?["maneuver"] == .string("right") }
+        let count = await ride.sender.updates.count
+        ride.move(0.00105, speed: 0)
+        await waitUntil { await ride.sender.updates.count > count }
+        let last = await ride.sender.updates.last
+        XCTAssertEqual(last?["maneuver"], .string("right"), "the position drifts past the corner, the bike does not")
+        ride.move(0.0012, speed: 5)
+        await waitUntil { await ride.sender.updates.last?["maneuver"] == .string("arrive") }
+    }
+
+    func testAStandingBikeFarFromTheRoadDoesNotAskForRoutesAgainAndAgain() async throws {
+        let routes = CountedRouteTransport()
+        let ride = try makeRide(routeTransport: routes)
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        for _ in 0..<8 {
+            ride.move(-0.0006, speed: 0)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        let count = await routes.count
+        XCTAssertEqual(count, 1, "a new route from the same place would begin at the same road")
+        for _ in 0..<4 {
+            ride.move(-0.0009, speed: 2)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        await waitUntil { await routes.count == 2 }
+    }
+
+    func testAMapThatFailsWhileTheBikeStandsIsTriedAgain() async throws {
+        var requests: [VietmapSnapshotRequest] = []
+        let ride = try makeRide(render: { request in
+            requests.append(request)
+            if requests.count == 2 { throw VietmapStyleError.httpStatus(429) }
+            return try Self.picture(of: request)
+        })
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 0)
+        await waitUntil { ride.model.routePreviewPNG != nil }
+        ride.model.bandDisplay.mapTheme = .light
+        await waitUntil({ requests.count == 2 }, timeout: .seconds(3))
+        let deadline = ContinuousClock.now + .seconds(8)
+        while requests.count < 3, ContinuousClock.now < deadline {
+            ride.move(0, speed: 0)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(requests.map(\.isLight), [false, true, true])
+    }
+
+    func testNoGuidanceFollowsTheEndWhenTheGPSFailsOnTheWay() async throws {
+        let ride = try makeRide(render: { _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() })
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { await ride.sender.updates.count == 1 }
+        await ride.sender.holdUpdates()
+        ride.move(0.0001, speed: 5)
+        await waitUntil { await ride.sender.updates.count == 2 }
+        ride.move(0.0002, speed: 5)
+        await waitUntil { ride.model.navigationDebugEntries.filter { $0.stage == "nav.update" }.count == 3 }
+        ride.location.locationManager(ride.manager, didFailWithError: NSError(domain: kCLErrorDomain, code: 1))
+        await waitUntil { !ride.model.isNavigationRunning }
+        await waitUntil { await ride.sender.count("nav.stop") == 1 }
+        await ride.sender.releaseUpdates()
+        try await Task.sleep(for: .milliseconds(400))
+        let updates = await ride.sender.updates.count
+        XCTAssertEqual(updates, 2, "the Band would light up again and show the last turn for minutes")
+    }
+
+    func testAPageThatStartsWhileTheGPSIsStillSearchedSaysSo() async throws {
+        let ride = try makeRide()
+        defer { ride.model.stopNavigation() }
+        func reasons() async -> Int { await ride.sender.bodies("nav.status").filter { $0["status"] == .string("locating") }.count }
+        await ride.start(page: "p-1")
+        await waitUntil { await reasons() == 1 }
+        ride.introduce("p-1")
+        try await Task.sleep(for: .milliseconds(40))
+        let count = await reasons()
+        XCTAssertEqual(count, 1, "the same page still shows it")
+        ride.introduce("p-2")
+        await waitUntil { await reasons() == 2 }
+    }
+
     func testAStandingBikeKeepsReportingButGetsNoSecondMapOfThePlace() async throws {
         let ride = try makeRide()
         defer { ride.model.stopNavigation() }
@@ -2042,6 +2166,24 @@ final class AppModelPickerTests: XCTestCase {
         await model.disconnect()
     }
 
+    func testAPageThatWasLeftBeforeTheStartIsOpenedAsWell() async throws {
+        var now = 1_000.0
+        let manager = TestLocationManager()
+        let location = ForegroundLocationClient(manager: manager, makeBackgroundActivity: { nil }, servicesEnabled: { true })
+        let (model, transport) = try makeLaunchableModel(installed: [band9Identity], location: location,
+            navigationConfigured: true, sender: RideSender(), uptime: { now }, heartbeat: .milliseconds(10))
+        defer { model.stopNavigation(); Task { await model.disconnect() } }
+        model.destinationLatitudeInput = "0.002"; model.destinationLongitudeInput = "0.001"
+        await model.connect(to: candidate)
+        await waitUntil { model.rpkState == .ready }
+        model.consume(.received(RideSender.hello("p-1", hidden: true)))
+        model.startNavigation()
+        await waitUntil { manager.updating }
+        now += 9
+        await waitUntil { await transport.launchCommands.count == 2 }
+        await model.disconnect()
+    }
+
     func testTheBandAppStaysClosedWhenTheOwnerWantsItSo() async throws {
         for change in [\BandDisplaySettings.reopensApplication, \.keepsScreenOn] as [WritableKeyPath<BandDisplaySettings, Bool>] {
             var now = 1_000.0
@@ -2066,15 +2208,25 @@ final class AppModelPickerTests: XCTestCase {
 
     func testTheOwnerCanTryTheVibrationWithoutNavigation() async throws {
         let ride = try makeRide()
-        ride.model.consume(.connected)
         await ride.model.testBandVibration()
+        XCTAssertEqual(ride.model.vibrationTestMessage, "Hãy kết nối với vòng trước.")
+        ride.model.consume(.connected)
+        await ride.model.testBandVibration(.turn)
         var tests = await ride.sender.bodies("nav.status")
-        XCTAssertTrue(tests.isEmpty, "an older page cannot vibrate")
-        XCTAssertNotNil(ride.model.vibrationTestMessage)
+        XCTAssertEqual(tests.count, 1, "the page may be new and only silent so far")
+        XCTAssertEqual(tests.last?["hello"], .bool(true))
+        XCTAssertEqual(object(tests.last?["buzz"])?["pattern"], .string("ll"))
+        XCTAssertEqual(ride.model.vibrationTestMessage?.contains("Nếu vòng không rung"), true)
+        ride.introduce(nil)
+        await ride.model.testBandVibration()
+        tests = await ride.sender.bodies("nav.status")
+        XCTAssertEqual(tests.count, 1, "an older page cannot vibrate")
+        XCTAssertEqual(ride.model.vibrationTestMessage?.contains("bản cũ"), true)
         ride.introduce("p-1")
         await ride.model.testBandVibration()
         tests = await ride.sender.bodies("nav.status")
-        XCTAssertEqual(object(tests.first?["buzz"])?["pattern"], .string("lll"))
+        XCTAssertEqual(object(tests.last?["buzz"])?["pattern"], .string("lll"))
+        XCTAssertNil(tests.last?["hello"])
         XCTAssertEqual(ride.model.vibrationTestMessage, "Đã gửi, vòng phải rung ba nhịp.")
     }
 
@@ -2122,15 +2274,18 @@ final class AppModelPickerTests: XCTestCase {
         let location = ForegroundLocationClient(manager: manager, makeBackgroundActivity: { nil }, servicesEnabled: { true })
         let ownDefaults = try defaults ?? XCTUnwrap(UserDefaults(suiteName: "ride-" + UUID().uuidString))
         let model = makeModel(central: PickerCentral(), authMode: .missing, location: location, navigationConfigured: true,
-            routeTransport: routeTransport, defaults: ownDefaults, sender: sender, render: render ?? { request in
-                let context = CGContext(data: nil, width: 384, height: 980, bitsPerComponent: 8,
-                    bytesPerRow: 384 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-                let configuration = try VietmapSnapshotConfiguration.make(request)
-                return VietmapSnapshotOutput(image: context.makeImage()!, retainedFillLayers: 0, retainedLineLayers: 0,
-                    retainedSymbolLayers: 0, zoom: configuration.zoom, styleLoadMilliseconds: 0, snapshotMilliseconds: 0,
-                    cacheState: "fixture", configuration: configuration)
-            }, uptime: uptime, heartbeat: heartbeat)
+            routeTransport: routeTransport, defaults: ownDefaults, sender: sender, render: render ?? { try Self.picture(of: $0) },
+            uptime: uptime, heartbeat: heartbeat)
         return Ride(model: model, manager: manager, location: location, sender: sender)
+    }
+
+    private static func picture(of request: VietmapSnapshotRequest) throws -> VietmapSnapshotOutput {
+        let context = CGContext(data: nil, width: 384, height: 980, bitsPerComponent: 8,
+            bytesPerRow: 384 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let configuration = try VietmapSnapshotConfiguration.make(request)
+        return VietmapSnapshotOutput(image: context.makeImage()!, retainedFillLayers: 0, retainedLineLayers: 0,
+            retainedSymbolLayers: 0, zoom: configuration.zoom, styleLoadMilliseconds: 0, snapshotMilliseconds: 0,
+            cacheState: "fixture", configuration: configuration)
     }
 
     private func finishAndAwait(
@@ -2218,8 +2373,18 @@ private actor RideSender: RouteCardSessionSending {
     func bodies(_ topic: String) -> [[String: JSONValue]] { messages.filter { $0.topic == topic }.map(\.body) }
     func count(_ topic: String) -> Int { bodies(topic).count }
 
+    private var holdsUpdates = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    func holdUpdates() { holdsUpdates = true }
+    func releaseUpdates() {
+        holdsUpdates = false
+        for continuation in held { continuation.resume() }
+        held = []
+    }
+
     func sendAwaitingAcknowledgement(topic: String, body: [String: JSONValue]) async throws -> String {
         messages.append((topic, body))
+        if holdsUpdates, topic == "nav.update" { await withCheckedContinuation { held.append($0) } }
         return try await renderer.sendAwaitingAcknowledgement(topic: topic, body: body)
     }
 
@@ -2353,6 +2518,21 @@ private actor PlaceSearchTransport: MapHTTPTransport {
 private struct ReplayRouteTransport: MapHTTPTransport {
     func execute(_ request: MapHTTPRequest) async throws -> MapHTTPResponse {
         MapHTTPResponse(statusCode: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"code":"OK","paths":[{"distance":270,"points_encoded":true,"points":"??gE?gEgE","instructions":[{"distance":111,"heading":0,"sign":0,"interval":[0,1],"street_name":"Đường A"},{"distance":157,"heading":45,"sign":2,"interval":[1,2],"street_name":"Đường B"},{"distance":0,"heading":0,"sign":4,"interval":[2,2],"street_name":""}]}]}"#.utf8))
+    }
+}
+
+/// 111 m on A, straight on for 111 m where the road is called B, then right into C.
+private struct NameChangeRouteTransport: MapHTTPTransport {
+    func execute(_ request: MapHTTPRequest) async throws -> MapHTTPResponse {
+        MapHTTPResponse(statusCode: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"code":"OK","paths":[{"distance":379,"points_encoded":true,"points":"??gE?gE?gEgE","instructions":[{"distance":111,"heading":0,"sign":0,"interval":[0,1],"street_name":"Đường A"},{"distance":111,"heading":0,"sign":0,"interval":[1,2],"street_name":"Đường B"},{"distance":157,"heading":45,"sign":2,"interval":[2,3],"street_name":"Đường C"},{"distance":0,"heading":0,"sign":4,"interval":[3,3],"street_name":""}]}]}"#.utf8))
+    }
+}
+
+private actor CountedRouteTransport: MapHTTPTransport {
+    private(set) var count = 0
+    func execute(_ request: MapHTTPRequest) async throws -> MapHTTPResponse {
+        count += 1
+        return try await ReplayRouteTransport().execute(request)
     }
 }
 

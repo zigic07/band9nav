@@ -63,6 +63,19 @@ public enum GuidancePresentationPolicy {
         )
     }
 
+    /// The turn to show and to warn of. Going straight on, for example where the road only changes its name,
+    /// needs neither; the turn behind it does, and may follow a few metres later.
+    public static func turn(route: RoutePlan, from selection: GuidanceSelection) -> GuidanceSelection {
+        let ahead = route.instructions[selection.instructionIndex...]
+        guard let target = ahead.firstIndex(where: { $0.maneuver != .straight }), target > selection.instructionIndex else { return selection }
+        return GuidanceSelection(
+            instructionIndex: target,
+            instruction: route.instructions[target],
+            maneuverPointIndex: min(route.instructions[target - 1].interval.upperBound, route.points.count - 1),
+            distanceMeters: route.instructions[selection.instructionIndex..<target].reduce(selection.distanceMeters) { $0 + $1.distanceMeters }
+        )
+    }
+
     private static func distanceSelection(route: RoutePlan, progress: RouteProgress) -> GuidanceSelection? {
         let instructionTotal = route.instructions.reduce(0.0) { $0 + $1.distanceMeters }
         guard let share = traveledShare(route: route, progress: progress), instructionTotal > 0 else { return nil }

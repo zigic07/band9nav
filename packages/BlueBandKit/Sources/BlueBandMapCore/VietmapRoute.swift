@@ -282,6 +282,10 @@ public struct RouteProgress: Equatable, Sendable {
 }
 
 public struct RouteProgressTracker: Sendable {
+    static let offRouteMeters = 40.0
+    static let costPerMeterAhead = 0.1
+    static let driftMeters = 15.0
+
     private var lastPointIndex = 0
     private var lastMatchedSegmentIndex = 0
     private var lastMatchedFraction = 0.0
@@ -290,10 +294,12 @@ public struct RouteProgressTracker: Sendable {
 
     public init() {}
 
+    /// - Parameter metersPerSecond: Negative while it is unknown.
     public mutating func update(
         route: RoutePlan,
         location: GeoPoint,
-        horizontalAccuracyMeters: Double
+        horizontalAccuracyMeters: Double,
+        metersPerSecond: Double = -1
     ) -> RouteProgress {
         guard horizontalAccuracyMeters.isFinite, horizontalAccuracyMeters >= 0, horizontalAccuracyMeters <= 25,
               route.points.count >= 2, location.isValid else {
@@ -307,44 +313,74 @@ public struct RouteProgressTracker: Sendable {
                 status: .gpsLow
             )
         }
-        let start = min(lastMatchedSegmentIndex, route.points.count - 2)
-        var bestIndex = start
-        var bestSegmentIndex = start
-        var bestDistance = Double.infinity
-        var bestFraction = 0.0
-        for index in start..<(route.points.count - 1) {
-            let match = Self.distanceToSegment(location, route.points[index], route.points[index + 1])
-            if match.distance < bestDistance {
-                bestDistance = match.distance
-                bestIndex = index + (match.fraction >= 0.5 ? 1 : 0)
-                bestSegmentIndex = index
-                bestFraction = match.fraction
+        // Waiting at a light a few metres before a corner: the position drifts, the rider does not.
+        // Following it would show the turn after this one.
+        if (0..<0.5).contains(metersPerSecond), let lastMatchedLocation {
+            let drift = GuidancePresentationPolicy.meters(lastMatchedLocation, location)
+            if drift < Self.driftMeters {
+                consecutiveOffRouteFixes = 0
+                return RouteProgress(
+                    pointIndex: lastPointIndex,
+                    matchedSegmentIndex: lastMatchedSegmentIndex,
+                    matchedFraction: lastMatchedFraction,
+                    distanceFromRouteMeters: drift,
+                    matchedLocation: lastMatchedLocation,
+                    shouldReroute: false,
+                    status: .navigating
+                )
             }
         }
-        lastPointIndex = max(lastPointIndex, bestIndex)
-        lastMatchedSegmentIndex = bestSegmentIndex
-        lastMatchedFraction = bestFraction
-        consecutiveOffRouteFixes = bestDistance > 40 ? consecutiveOffRouteFixes + 1 : 0
-        let segmentIndex = min(bestSegmentIndex, route.points.count - 2)
-        let startPoint = route.points[segmentIndex]
-        let endPoint = route.points[segmentIndex + 1]
+        // The match never goes back, and a part of the route further ahead has to be that much closer.
+        // Otherwise the way back after a U-turn, a few metres beside the road, would be taken for the way there.
+        var match = nearest(location, on: route, costPerMeterAhead: Self.costPerMeterAhead)
+        consecutiveOffRouteFixes = match.distance > Self.offRouteMeters ? consecutiveOffRouteFixes + 1 : 0
+        if consecutiveOffRouteFixes >= 3 {
+            // A rider who took a shortcut is back on the route, only further ahead.
+            let anywhereAhead = nearest(location, on: route, costPerMeterAhead: 0)
+            if anywhereAhead.distance <= Self.offRouteMeters {
+                match = anywhereAhead
+                consecutiveOffRouteFixes = 0
+            }
+        }
+        lastPointIndex = max(lastPointIndex, match.segment + (match.fraction >= 0.5 ? 1 : 0))
+        lastMatchedSegmentIndex = match.segment
+        lastMatchedFraction = match.fraction
+        let startPoint = route.points[match.segment]
+        let endPoint = route.points[match.segment + 1]
         let matchedLocation = GeoPoint(
-            latitude: startPoint.latitude + (endPoint.latitude - startPoint.latitude) * bestFraction,
-            longitude: startPoint.longitude + (endPoint.longitude - startPoint.longitude) * bestFraction
+            latitude: startPoint.latitude + (endPoint.latitude - startPoint.latitude) * match.fraction,
+            longitude: startPoint.longitude + (endPoint.longitude - startPoint.longitude) * match.fraction
         )
         lastMatchedLocation = matchedLocation
         return RouteProgress(
             pointIndex: lastPointIndex,
-            matchedSegmentIndex: bestSegmentIndex,
-            matchedFraction: bestFraction,
-            distanceFromRouteMeters: bestDistance,
+            matchedSegmentIndex: match.segment,
+            matchedFraction: match.fraction,
+            distanceFromRouteMeters: match.distance,
             matchedLocation: matchedLocation,
             shouldReroute: consecutiveOffRouteFixes >= 3,
             status: .navigating
         )
     }
 
-    private static func distanceToSegment(_ point: GeoPoint, _ start: GeoPoint, _ end: GeoPoint) -> (distance: Double, fraction: Double) {
+    /// The best place on the route from the last match on.
+    private func nearest(_ location: GeoPoint, on route: RoutePlan, costPerMeterAhead: Double) -> (segment: Int, fraction: Double, distance: Double) {
+        let start = min(lastMatchedSegmentIndex, route.points.count - 2)
+        var best = (segment: start, fraction: 0.0, distance: Double.infinity), bestCost = Double.infinity
+        var ahead = 0.0
+        for index in start..<(route.points.count - 1) {
+            let floor = index == start ? lastMatchedFraction : 0
+            let match = Self.distanceToSegment(location, route.points[index], route.points[index + 1], from: floor)
+            let cost = match.distance + costPerMeterAhead * (ahead + (match.fraction - floor) * match.length)
+            if cost < bestCost { best = (index, match.fraction, match.distance); bestCost = cost }
+            ahead += (1 - floor) * match.length
+        }
+        return best
+    }
+
+    private static func distanceToSegment(
+        _ point: GeoPoint, _ start: GeoPoint, _ end: GeoPoint, from floor: Double
+    ) -> (distance: Double, fraction: Double, length: Double) {
         let originLatitude = point.latitude * .pi / 180
         let metersPerDegreeLatitude = 111_132.0
         let metersPerDegreeLongitude = 111_320.0 * cos(originLatitude)
@@ -354,7 +390,7 @@ public struct RouteProgressTracker: Sendable {
         let by = (end.latitude - point.latitude) * metersPerDegreeLatitude
         let dx = bx - ax, dy = by - ay
         let denominator = dx * dx + dy * dy
-        let fraction = denominator == 0 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / denominator))
-        return (hypot(ax + fraction * dx, ay + fraction * dy), fraction)
+        let fraction = denominator == 0 ? floor : max(floor, min(1, -(ax * dx + ay * dy) / denominator))
+        return (hypot(ax + fraction * dx, ay + fraction * dy), fraction, denominator.squareRoot())
     }
 }

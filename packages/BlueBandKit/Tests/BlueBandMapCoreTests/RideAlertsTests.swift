@@ -93,7 +93,41 @@ final class RideAlertsTests: XCTestCase {
         var alerts = RideAlerts()
         XCTAssertEqual(alerts.update(speed: 30, turn: turn(150), settings: settings, now: 0), .turn)
         XCTAssertNil(alerts.update(speed: 30, turn: nil, settings: settings, now: 5))
+        alerts.routeChanged()
         XCTAssertNil(alerts.update(speed: 30, turn: turn(140, latitude: 10.0001), settings: settings, now: 10))
+        XCTAssertEqual(alerts.update(speed: 30, turn: turn(160, latitude: 10.0002), settings: settings, now: 15), .turn,
+                       "the next one is another turn, although it is as close to the old place")
+    }
+
+    func testTwoEqualTurnsCloseTogetherAreTwoTurns() {
+        // Back through the gap of a divided road: left, 20 m, left.
+        var alerts = RideAlerts()
+        XCTAssertEqual(alerts.update(speed: 20, turn: turn(150, .left), settings: settings, now: 0), .turn)
+        XCTAssertEqual(alerts.update(speed: 20, turn: turn(20, .left, latitude: 10.00018), settings: settings, now: 20), .turn)
+    }
+
+    func testWaitingBetweenTwoTurnsWarnsOfEachOnlyOnce() {
+        var alerts = RideAlerts(), fired = 0
+        for second in 0..<60 {
+            let turn = second / 5 % 2 == 0 ? turn(2) : turn(120, .left, latitude: 10.0011)
+            if alerts.update(speed: 0, turn: turn, settings: settings, now: Double(second)) != nil { fired += 1 }
+        }
+        XCTAssertEqual(fired, 2)
+    }
+
+    func testASpeedWarningWaitsWhileAnotherVibrationIsOnItsWay() {
+        var alerts = RideAlerts(), fired: [Int: RideAlerts.Alert] = [:]
+        for second in 0..<20 {
+            if let alert = alerts.update(speed: 60, turn: nil, settings: settings, now: Double(second), isWaiting: second < 8) { fired[second] = alert }
+            if second == 8 { alerts.vibrated(now: 8) }
+        }
+        XCTAssertEqual(fired, [8: .speed])
+        var later = RideAlerts()
+        for second in 0..<20 {
+            if second == 7 { later.vibrated(now: 7) }
+            if let alert = later.update(speed: 60, turn: nil, settings: settings, now: Double(second), isWaiting: second < 7) { fired[second] = alert }
+        }
+        XCTAssertEqual(fired, [8: .speed, 11: .speed], "four seconds after the Band has played the other one")
     }
 
     func testWaitingInFrontOfATurnDoesNotVibrateAgain() {
@@ -174,7 +208,8 @@ final class RideAlertsTests: XCTestCase {
     }
 
     private func turn(_ distance: Double, _ maneuver: NavigationManeuver = .right, latitude: Double = 10) -> RideAlerts.Turn {
-        RideAlerts.Turn(maneuver: maneuver, point: GeoPoint(latitude: latitude, longitude: 106), distanceMeters: distance)
+        RideAlerts.Turn(maneuver: maneuver, point: GeoPoint(latitude: latitude, longitude: 106),
+                        pointIndex: Int((latitude * 100_000).rounded()), distanceMeters: distance)
     }
 
     private func run(_ alerts: inout RideAlerts, speeds: [Int], settings: RideAlerts.Settings? = nil) -> [Int: RideAlerts.Alert] {

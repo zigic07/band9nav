@@ -20,14 +20,14 @@
       <div class="panel" if="{{ !idle && !textView }}">
         <image class="nav-arrow" if="{{ !navFree }}" src="{{ navArrowPath }}" />
         <text class="nav-distance" if="{{ !navFree }}" style="{{ navDistanceStyle }}">{{ navDistance }}</text>
-        <text class="nav-street" style="{{ navStreetStyle }}">{{ navStreet }}</text>
+        <text class="nav-street" style="{{ navStreetStyle }}">{{ navStreetText }}</text>
         <text class="nav-trip" style="{{ navTripStyle }}">{{ navStatusVisible ? navStatus : navTrip }}</text>
         <text class="attribution" if="{{ mapReady }}">© Vietmap</text>
       </div>
       <div class="text-page" if="{{ !idle && textView }}">
         <image class="big-arrow" if="{{ !navFree }}" src="{{ navArrowPath }}" />
         <text class="big-distance" if="{{ !navFree }}" style="{{ navTextStyle }}">{{ navDistance }}</text>
-        <text class="big-street" style="{{ navTextStyle }}">{{ navStreet }}</text>
+        <text class="big-street" style="{{ navBigStreetStyle }}">{{ navBigStreet }}</text>
         <text class="big-trip">{{ navStatusVisible ? navStatus : navTrip }}</text>
       </div>
       <div class="sign" if="{{ !idle && limitText }}" style="{{ limitStyle }}">
@@ -696,7 +696,10 @@ export default {
     navDistance: "—",
     navDistanceStyle: "",
     navStreet: "",
+    navStreetText: "",
     navStreetStyle: "",
+    navBigStreet: "",
+    navBigStreetStyle: "",
     navTextStyle: "",
     navTrip: "",
     navTripStyle: "",
@@ -1141,6 +1144,19 @@ export default {
     this.applyHUD({})
   },
 
+  // The cover goes away. A picture from before it stays only if the guidance still belongs to it;
+  // that of an earlier ride would pass for the present place.
+  leaveIdle(onMap) {
+    if (this.idle && !onMap) {
+      if (this.pendingPublication) this.mapError(this.pendingPublication.token)
+      this.resetStream()
+      if (this.confirmedMap) this.scheduleDelete(this.confirmedMap.uri, null, null)
+      this.navMarkerVisible = false
+      this.navDestinationVisible = false
+    }
+    this.idle = false
+  },
+
   showNavigation(navigation) {
     this.navArrowPath = navigation.arrowPath
     this.navDistance = navigation.distance
@@ -1182,12 +1198,27 @@ export default {
     return Math.max(smallest, Math.min(largest, Math.floor(width / (0.6 * Math.max(1, text.length)))))
   },
 
+  // Most names of streets begin with "Đường" (street), the first to go when there is too little room.
+  // Before a number or a small letter it belongs to the name. Dots stand for the last words.
+  shortStreet(name, room, most) {
+    var next = name.charAt(6)
+    if ((name.indexOf("Đường ") === 0 || name.indexOf("đường ") === 0) &&
+      (name.length > most || (name.length > room && next !== next.toLowerCase()))) name = name.slice(6)
+    if (name.length <= most) return name
+    var end = name.lastIndexOf(" ", most - 1)
+    return name.slice(0, end > 0 ? end : most - 1).replace(/[ ,.-]+$/, "") + "…"
+  },
+
   layoutTexts() {
     var color = "color:" + this.navColor + ";"
     this.navTextStyle = color
     this.navDistanceStyle = "font-size:" + this.fitText(this.navDistance, 116, this.navLarge ? 40 : 35, 24) + "px;" + color
-    var street = this.fitText(this.navStreet, 154, this.navLarge ? 26 : 23, 13)
+    // Capitals are wide: 149 of the 154 px keep real names inside, with 20 of the smallest letters.
+    this.navStreetText = this.shortStreet(this.navStreet, 10, 20)
+    var street = this.fitText(this.navStreetText, 149, this.navLarge ? 25 : 23, 13)
     this.navStreetStyle = "top:" + (41 + Math.floor((23 - street) * 0.6)) + "px;font-size:" + street + "px;" + color
+    this.navBigStreet = this.shortStreet(this.navStreet, 16, 28)
+    this.navBigStreetStyle = "font-size:" + (this.navBigStreet.length > 18 ? 18 : 24) + "px;" + color
     this.navTripStyle = "font-size:" + this.fitText(this.navStatusVisible ? this.navStatus : this.navTrip, 122, 14, 11) +
       "px;color:" + (this.navStatusVisible ? "#ffd166" : "#b9c3d1") + ";"
   },
@@ -1458,7 +1489,7 @@ export default {
       validRoundaboutExit(body) && validDestination(body)
     if (valid) {
       var labels = { navigating: "", gpsLow: "GPS yếu", limitedMap: "Thiếu bản đồ", rerouting: "Đang tìm lại đường", arrived: "Đã đến nơi" }
-      this.idle = false
+      this.leaveIdle(onMap)
       this.guiding = this.guiding || !!hud
       var navigation = {
         arrowPath: maneuverPath(body),
@@ -1819,9 +1850,9 @@ export default {
       status: this.navStatus,
       statusVisible: this.navStatusVisible
     }
+    this.leaveIdle(false)
     this.preparedRender = result.prepared
     this.preparedRender.preparedAt = Date.now()
-    this.idle = false
     this.lightScreen(300)
     if (!this.confirmedMap && !this.guiding && result.prepared.preview) {
       this.showNavigation({
@@ -2527,6 +2558,12 @@ export default {
       return { path: "/common/destination-pin.png", style: "left:" + (point.x - 14) + "px;top:" + (point.y - 17) + "px;" }
     }
     var direction = this.destinationDirection(96, 353, x, y)
+    // The arrow stays clear of the clock, the signs, the panel and the position marker.
+    y = Math.max(54, Math.min(362, y))
+    if (x < 104 && y < 234) {
+      if (104 - x < 234 - y) x = 104
+      else y = 234
+    } else if (x > 62 && x < 130 && y > 320) x = x < 96 ? 62 : 130
     return {
       path: "/common/destination-edge-" + direction + ".png",
       style: "left:" + (x - 12) + "px;top:" + (y - 12) + "px;width:24px;height:24px;"

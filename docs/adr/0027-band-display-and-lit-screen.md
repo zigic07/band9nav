@@ -30,17 +30,26 @@ The answer to 20/6 needs the trusted fingerprint, and the Keychain item cannot b
 
 - The speed comes from the GPS, plus a correction that the owner sets and that applies only while moving. It is `--` when there has been no fix for 5 s, and the page itself takes it away after 8 s without an update. The location client reports every fix instead of one per metre, or the Band would show the last speed while the rider stands still. A picture is not sent again for the same place.
 - The limit is the owner's own, 50 km/h by default. The app does not know the limit of the road, so the ring around it is grey, not red like a traffic sign.
-- The speed turns red at limit plus tolerance (5 km/h by default) and blue again 2 km/h below. After 3 s above it the Band vibrates three times, once per excess and at most every 30 s.
+- The speed turns red at limit plus tolerance (5 km/h by default) and blue again more than 2 km/h below that, so with 50 and 5 it is red from 55 and blue from 52. After 3 s above it the Band vibrates three times, once per excess and at most every 30 s.
 - The Band vibrates twice at 200 m before a turn, or at the distance the owner sets. A new route to the same turn does not repeat it.
-- The iPhone repeats a vibration until the Band has acknowledged it, for 10 s at most. Later it would no longer belong to what happens on the road.
+- An instruction that only names another street ahead is no turn. Screen and vibration skip it and give the distance to the next real one.
+- The iPhone repeats a vibration until the Band has acknowledged it, for 10 s at most. Later it would no longer belong to what happens on the road. A speed warning waits while the one for a turn is on its way.
+
+### Position on the route
+
+Turns can only be announced in time if the iPhone knows where on the route the rider is. Where a route uses a road twice, such as before and after a U-turn, both directions are equally near. The position therefore never goes back and prefers the part just ahead: 10 m further along the route count like 1 m further away from it. After three fixes more than 40 m from the route it also accepts any later part, before the iPhone asks for a new route. While the rider stands, the position stays, because the noise of the GPS could otherwise move it past a corner and show the turn after it.
+
+A new route is asked for only 20 m from where the last one began. Otherwise a rider beside the road, for example in a car park, would get one after the other at a standstill.
 
 ### Map
 
-The owner chooses a dark map, a light one, or light from 6 to 18 h. The first trial starts with the dark one, which needs less power. The text view covers the map, so no pictures are sent then. Its colours are chosen so that all 16 survive the rounding of the encoder.
+The owner chooses a dark map, a light one, or light from 6 to 18 h. The first trial starts with the dark one, which needs less power. The text view covers the map, so no pictures are sent then. The colours of the light map are chosen so that all 16 survive the rounding of the encoder.
+
+The arrow to a destination outside the map keeps its direction but stays clear of clock, signs, marker and panel. A street name that is too long loses "Đường" (street) first, then gets smaller letters, and ends in dots only when it still does not fit.
 
 ### Stopping
 
-`nav.stop` ends the display whenever navigation ends without arriving. Until now the last picture stayed on the Band and looked like the present place.
+`nav.stop` ends the display whenever navigation ends without arriving. Until now the last picture stayed on the Band and looked like the present place. For the same reason the page drops a picture from before a stop or a lost link when guidance begins again, unless that guidance belongs to it.
 
 Stopping while a map was on its way left the link reserved for the cancelled transfer, and the next navigation got no map. The next one now waits for the end of the cancelled one and resets it on the Band.
 

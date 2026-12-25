@@ -27,9 +27,9 @@ final class RideDisplayTests: XCTestCase {
         let buzz = try XCTUnwrap(hud.buzz)
         XCTAssertEqual(buzz.pattern, .speed)
         XCTAssertEqual(ride.hud(settings: settings, status: .navigating, now: 4).buzz, buzz, "it is repeated until the Band has it")
-        ride.delivered(BandBuzz(id: buzz.id - 1, pattern: .speed))
+        ride.delivered(BandBuzz(id: buzz.id - 1, pattern: .speed), now: 4)
         XCTAssertEqual(ride.hud(settings: settings, status: .navigating, now: 4).buzz, buzz, "an older one does not count")
-        ride.delivered(buzz)
+        ride.delivered(buzz, now: 4)
         XCTAssertNil(ride.hud(settings: settings, status: .navigating, now: 4).buzz)
     }
 
@@ -46,6 +46,57 @@ final class RideDisplayTests: XCTestCase {
         XCTAssertNil(ride.hud(settings: settings, status: .navigating, now: 0).buzz, "about 245 m before the turn")
         follow(&ride, latitude: 10.0083, metersPerSecond: 8, now: 7)
         XCTAssertEqual(ride.hud(settings: settings, status: .navigating, now: 7).buzz?.pattern, .turn, "about 190 m before it")
+    }
+
+    func testATurnBehindAChangeOfTheRoadNameIsWarnedInTime() {
+        let route = RoutePlan(points: [0, 0.008, 0.0085].map { GeoPoint(latitude: 10 + $0, longitude: 106) } + [GeoPoint(latitude: 10.0085, longitude: 106.005)],
+            instructions: [
+                RouteInstruction(distanceMeters: 889, headingDegrees: 0, sign: 0, interval: 0...1, streetName: "A"),
+                RouteInstruction(distanceMeters: 56, headingDegrees: 0, sign: 0, interval: 1...2, streetName: "B"),
+                RouteInstruction(distanceMeters: 548, headingDegrees: 90, sign: 2, interval: 2...3, streetName: "C"),
+                RouteInstruction(distanceMeters: 0, headingDegrees: 90, sign: 4, interval: 3...3, streetName: ""),
+            ], distanceMeters: 1_493, durationSeconds: 200)
+        var ride = RideDisplay(), tracker = RouteProgressTracker(), warnedAt: [Double] = []
+        for step in 0...85 {
+            let latitude = 10 + Double(step) * 0.0001, now = Double(step)
+            let progress = tracker.update(route: route, location: GeoPoint(latitude: latitude, longitude: 106), horizontalAccuracyMeters: 5)
+            ride.follow(route: route, progress: progress,
+                selection: GuidancePresentationPolicy.select(route: route, progress: progress, horizontalAccuracyMeters: 5),
+                metersPerSecond: 11, settings: settings, now: now, secondsSince1970: 1_766_700_000 + now)
+            guard let buzz = ride.hud(settings: settings, status: .navigating, now: now).buzz else { continue }
+            XCTAssertEqual(buzz.pattern, .turn)
+            warnedAt.append((10.0085 - latitude) * 111_132)
+            ride.delivered(buzz, now: now)
+        }
+        XCTAssertEqual(warnedAt.count, 1, "\(warnedAt)")
+        XCTAssertEqual(warnedAt.first ?? 0, 194, accuracy: 7, "a fix comes every 11 m")
+    }
+
+    func testASpeedWarningWaitsForATurnWarningThatIsStillOnItsWay() throws {
+        var ride = RideDisplay()
+        // Too fast from the start, and the turn is less than 200 m away.
+        for second in 0...12 {
+            follow(&ride, latitude: 10.0083 + Double(second) * 0.00001, metersPerSecond: 16, now: Double(second))
+            let waiting = try XCTUnwrap(ride.hud(settings: settings, status: .navigating, now: Double(second)).buzz)
+            XCTAssertEqual(waiting.pattern, second <= 10 ? .turn : .speed, "\(second) s: the Band has not confirmed the first one")
+        }
+
+        var delivered = RideDisplay(), patterns: [Int: BandBuzz.Pattern] = [:]
+        for second in 0...12 {
+            follow(&delivered, latitude: 10.0083 + Double(second) * 0.00001, metersPerSecond: 16, now: Double(second))
+            guard let buzz = delivered.hud(settings: settings, status: .navigating, now: Double(second)).buzz, second >= 6 else { continue }
+            patterns[second] = buzz.pattern
+            delivered.delivered(buzz, now: Double(second))
+        }
+        XCTAssertEqual(patterns, [6: .turn, 10: .speed], "it comes four seconds after the other one was felt")
+    }
+
+    func testATurnWarningReplacesASpeedWarningThatIsStillOnItsWay() {
+        var ride = RideDisplay()
+        for second in 0...3 { follow(&ride, latitude: 10.0078, metersPerSecond: 16, now: Double(second)) }
+        XCTAssertEqual(ride.hud(settings: settings, status: .navigating, now: 3).buzz?.pattern, .speed)
+        for second in 4...7 { follow(&ride, latitude: 10.0083, metersPerSecond: 16, now: Double(second)) }
+        XCTAssertEqual(ride.hud(settings: settings, status: .navigating, now: 7).buzz?.pattern, .turn)
     }
 
     func testAnUncertainPositionWarnsOfNoTurn() {

@@ -13,6 +13,7 @@ public struct RideDisplay: Sendable {
     private var fixAt = -Double.infinity
     private var trip = ""
     private var buzz: (BandBuzz, until: Double)?
+    private var route: RoutePlan?
 
     public init() {}
 
@@ -27,24 +28,31 @@ public struct RideDisplay: Sendable {
         secondsSince1970: Double
     ) {
         if now - fixAt > Self.freshSeconds { _ = alerts.update(speed: nil, turn: nil, settings: settings.alerts, now: now) }
+        if self.route != route { alerts.routeChanged() }
+        self.route = route
         speed = RideSpeed.kilometersPerHour(metersPerSecond: metersPerSecond, correction: settings.speedCorrection)
         fixAt = now
         let rest = GuidancePresentationPolicy.remaining(route: route, progress: progress)
         trip = RideTrip.text(remainingMeters: rest.meters, remainingSeconds: rest.seconds)
 
         var turn: RideAlerts.Turn?
-        if progress.status == .navigating, !progress.shouldReroute, let selection, route.points.indices.contains(selection.maneuverPointIndex) {
-            turn = RideAlerts.Turn(maneuver: selection.instruction.maneuver, point: route.points[selection.maneuverPointIndex],
-                                   distanceMeters: selection.distanceMeters)
+        if progress.status == .navigating, !progress.shouldReroute,
+           let next = selection.map({ GuidancePresentationPolicy.turn(route: route, from: $0) }),
+           route.points.indices.contains(next.maneuverPointIndex) {
+            turn = RideAlerts.Turn(maneuver: next.instruction.maneuver, point: route.points[next.maneuverPointIndex],
+                                   pointIndex: next.maneuverPointIndex, distanceMeters: next.distanceMeters)
         }
-        guard let alert = alerts.update(speed: speed, turn: turn, settings: settings.alerts, now: now) else { return }
+        let isWaiting = buzz.map { now <= $0.until } ?? false
+        guard let alert = alerts.update(speed: speed, turn: turn, settings: settings.alerts, now: now, isWaiting: isWaiting) else { return }
         buzz = (BandBuzz(id: numbers.next(secondsSince1970: secondsSince1970), pattern: alert == .turn ? .turn : .speed),
                 until: now + Self.buzzSeconds)
     }
 
     /// The Band has this one; it would play it only once anyway.
-    public mutating func delivered(_ delivered: BandBuzz) {
-        if buzz?.0 == delivered { buzz = nil }
+    public mutating func delivered(_ delivered: BandBuzz, now: Double) {
+        guard buzz?.0 == delivered else { return }
+        buzz = nil
+        alerts.vibrated(now: now)
     }
 
     /// A vibration that the owner asked for. It counts on with the others, or the page could take it for an old one.

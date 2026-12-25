@@ -7,6 +7,7 @@ enum CLAuthorizationStatus { case notDetermined, restricted, denied, authorizedA
 enum CLAccuracyAuthorization { case fullAccuracy, reducedAccuracy }
 enum CLActivityType { case automotiveNavigation }
 let kCLLocationAccuracyBestForNavigation = -2.0
+let kCLDistanceFilterNone = -1.0
 let kCLErrorDomain = "kCLErrorDomain"
 enum CLError { enum Code: Int { case locationUnknown = 0, denied = 1, network = 2 } }
 protocol CLLocationManagerDelegate: AnyObject {}

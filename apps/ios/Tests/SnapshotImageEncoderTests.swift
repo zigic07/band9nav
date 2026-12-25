@@ -21,7 +21,9 @@ final class SnapshotImageEncoderTests: XCTestCase {
             let context = try XCTUnwrap(CGContext(data: nil, width: 192, height: 490, bitsPerComponent: 8,
                 bytesPerRow: 192 * 4, space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.setFillColor(CGColor(red: CGFloat(color.0) / 255, green: CGFloat(color.1) / 255, blue: CGFloat(color.2) / 255, alpha: 1))
+            // Painted as the renderers do it. CGColor(red:green:blue:alpha:) means another colour space and comes out brighter.
+            let hex = String(format: "#%02x%02x%02x", color.0, color.1, color.2)
+            context.setFillColor(VietmapDarkStyle.color(hex: hex).cgColor)
             context.fill(CGRect(x: 0, y: 0, width: 192, height: 490))
             let output = try SnapshotImageEncoder.encode(XCTUnwrap(context.makeImage()), isLight: true)
             XCTAssertEqual(output.format, .png)

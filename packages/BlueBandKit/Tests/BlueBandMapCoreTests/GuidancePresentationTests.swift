@@ -101,6 +101,39 @@ final class GuidancePresentationTests: XCTestCase {
         XCTAssertLessThan(second.distanceMeters, 103)
     }
 
+    func testTheTurnToShowIsTheOneBehindAChangeOfTheRoadName() throws {
+        // 960 m on A, 40 m straight on along B, then right into C.
+        let route = RoutePlan(
+            points: [0, 960, 1_000].map { GeoPoint(latitude: 10 + $0 / 111_132, longitude: 106) } + [GeoPoint(latitude: 10 + 1_000 / 111_132, longitude: 106.005)],
+            instructions: [
+                RouteInstruction(distanceMeters: 960, headingDegrees: 0, sign: 0, interval: 0...1, streetName: "A"),
+                RouteInstruction(distanceMeters: 40, headingDegrees: 0, sign: 0, interval: 1...2, streetName: "B"),
+                RouteInstruction(distanceMeters: 548, headingDegrees: 90, sign: 2, interval: 2...3, streetName: "C"),
+                RouteInstruction(distanceMeters: 0, headingDegrees: 90, sign: 4, interval: 3...3, streetName: ""),
+            ], distanceMeters: 1_548)
+        func turn(_ north: Double) throws -> GuidanceSelection {
+            var tracker = RouteProgressTracker()
+            let progress = tracker.update(route: route, location: GeoPoint(latitude: 10 + north / 111_132, longitude: 106), horizontalAccuracyMeters: 5)
+            let next = try XCTUnwrap(GuidancePresentationPolicy.select(route: route, progress: progress, horizontalAccuracyMeters: 5))
+            return GuidancePresentationPolicy.turn(route: route, from: next)
+        }
+        let before = try turn(800), after = try turn(970)
+        XCTAssertEqual(before.instruction.maneuver, .right)
+        XCTAssertEqual(before.instruction.streetName, "C")
+        XCTAssertEqual(before.distanceMeters, 200, accuracy: 1)
+        XCTAssertEqual(before.maneuverPointIndex, 2)
+        XCTAssertEqual(after.instructionIndex, before.instructionIndex)
+        XCTAssertEqual(after.maneuverPointIndex, before.maneuverPointIndex, "it stays the same turn after the change of the name")
+        XCTAssertEqual(after.distanceMeters, 30, accuracy: 1)
+
+        // A route that ends without any turn keeps its last instruction.
+        let straight = RoutePlan(points: Array(route.points.prefix(3)), instructions: Array(route.instructions.prefix(2)), distanceMeters: 1_000)
+        var tracker = RouteProgressTracker()
+        let progress = tracker.update(route: straight, location: straight.points[0], horizontalAccuracyMeters: 5)
+        let next = try XCTUnwrap(GuidancePresentationPolicy.select(route: straight, progress: progress, horizontalAccuracyMeters: 5))
+        XCTAssertEqual(GuidancePresentationPolicy.turn(route: straight, from: next), next)
+    }
+
     func testStationaryBearingFollowsMatchedRouteTangent() throws {
         let progress = RouteProgress(
             pointIndex: 2, matchedSegmentIndex: 2, matchedFraction: 0.25,

@@ -23,11 +23,14 @@ public struct RideAlerts: Sendable {
     public struct Turn: Equatable, Sendable {
         public let maneuver: NavigationManeuver
         public let point: GeoPoint
+        /// Tells two equal turns close together apart, as long as the route stays the same.
+        public let pointIndex: Int
         public let distanceMeters: Double
 
-        public init(maneuver: NavigationManeuver, point: GeoPoint, distanceMeters: Double) {
+        public init(maneuver: NavigationManeuver, point: GeoPoint, pointIndex: Int, distanceMeters: Double) {
             self.maneuver = maneuver
             self.point = point
+            self.pointIndex = pointIndex
             self.distanceMeters = distanceMeters
         }
     }
@@ -45,7 +48,7 @@ public struct RideAlerts: Sendable {
     private var excessWasReported = false
     private var lastSpeedAlert = -Double.infinity
     private var lastAlert = -Double.infinity
-    private var reportedTurn: (turn: Turn, seen: Double)?
+    private var reportedTurns: [(turn: Turn, seen: Double, isOfThisRoute: Bool)] = []
 
     public init() {}
 
@@ -53,16 +56,17 @@ public struct RideAlerts: Sendable {
     ///   - speed: km/h as the Band shows it, nil while it is unknown.
     ///   - turn: The next turn, nil while the position on the route is uncertain.
     ///   - now: Seconds of a clock that never goes back.
-    public mutating func update(speed: Int?, turn: Turn?, settings: Settings, now: Double) -> Alert? {
+    ///   - isWaiting: An earlier vibration has not reached the Band yet. Only a turn may take its place.
+    public mutating func update(speed: Int?, turn: Turn?, settings: Settings, now: Double, isWaiting: Bool = false) -> Alert? {
         followSpeed(speed, settings: settings, now: now)
         let dueTurn = turn.flatMap { isDue($0, settings: settings, now: now) ? $0 : nil }
         guard now - lastAlert >= Self.gap else { return nil }
         if let dueTurn {
-            reportedTurn = (dueTurn, now)
+            reportedTurns.append((dueTurn, now, true))
             lastAlert = now
             return .turn
         }
-        if settings.speedVibrates, let overSince, !excessWasReported,
+        if settings.speedVibrates, !isWaiting, let overSince, !excessWasReported,
            now - overSince >= Self.excessBeforeVibration, now - lastSpeedAlert >= Self.gapBetweenSpeedVibrations {
             excessWasReported = true
             lastSpeedAlert = now
@@ -71,6 +75,14 @@ public struct RideAlerts: Sendable {
         }
         return nil
     }
+
+    /// The points of the next turns belong to another route from now on.
+    public mutating func routeChanged() {
+        for index in reportedTurns.indices { reportedTurns[index].isOfThisRoute = false }
+    }
+
+    /// The Band has just played a vibration, perhaps later than it was asked to.
+    public mutating func vibrated(now: Double) { lastAlert = max(lastAlert, now) }
 
     private mutating func followSpeed(_ speed: Int?, settings: Settings, now: Double) {
         if let speed, let limit = settings.speedLimit {
@@ -88,13 +100,19 @@ public struct RideAlerts: Sendable {
     }
 
     private mutating func isDue(_ turn: Turn, settings: Settings, now: Double) -> Bool {
-        if let reported = reportedTurn, reported.turn.maneuver == turn.maneuver, now - reported.seen < Self.sameTurnSeconds,
-           GuidancePresentationPolicy.meters(reported.turn.point, turn.point) < Self.sameTurnMeters {
-            reportedTurn?.seen = now
+        reportedTurns.removeAll { now - $0.seen >= Self.sameTurnSeconds }
+        if let index = reportedTurns.firstIndex(where: { isSame($0.turn, turn, onThisRoute: $0.isOfThisRoute) }) {
+            reportedTurns[index] = (turn, now, true)
             return false
         }
         guard let distance = settings.turnDistanceMeters, turn.maneuver != .straight else { return false }
         return turn.distanceMeters <= Double(distance)
+    }
+
+    private func isSame(_ reported: Turn, _ turn: Turn, onThisRoute: Bool) -> Bool {
+        guard reported.maneuver == turn.maneuver else { return false }
+        return onThisRoute ? reported.pointIndex == turn.pointIndex
+            : GuidancePresentationPolicy.meters(reported.point, turn.point) < Self.sameTurnMeters
     }
 }
 

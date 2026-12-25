@@ -181,7 +181,7 @@ struct ContentView: View {
                 }
             }
             if let preview = model.routePreviewTiles {
-                CorridorPreviewView(viewport: preview.viewport, images: preview.images)
+                CorridorPreviewView(viewport: preview.viewport, images: preview.images, isLight: preview.isLight)
                     .allowsHitTesting(false)
             } else if let data = model.routePreviewPNG, let image = UIImage(data: data) {
                 Image(uiImage: image)
@@ -298,6 +298,7 @@ struct ContentView: View {
 struct CorridorPreviewView: View {
     let viewport: CorridorViewport
     let images: [CorridorCell: UIImage]
+    var isLight = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -312,7 +313,8 @@ struct CorridorPreviewView: View {
         .frame(width: 192, height: 490, alignment: .topLeading).clipped()
         .overlay {
             Text("© Vietmap").font(.system(size: 9))
-                .foregroundStyle(Color(red: 244 / 255, green: 243 / 255, blue: 229 / 255))
+                .foregroundStyle(isLight ? Color(red: 58 / 255, green: 63 / 255, blue: 69 / 255)
+                    : Color(red: 244 / 255, green: 243 / 255, blue: 229 / 255))
                 .position(x: 96, y: 460)
         }
         .accessibilityElement(children: .ignore)
