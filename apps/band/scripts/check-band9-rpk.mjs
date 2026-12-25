@@ -8,7 +8,7 @@ import { createHash } from "node:crypto"
 import { readdir, readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
-const V41_SHELL = "9bc13688422969bd0ae68864b8b1a2ff35ebaa613594315026a1ce5a11b4e854"
+const V41_SHELL = "e036b0ce1f0ea19dd53a8a6775fa73d81f9e3c20877a6da2cec225910d6998c3"
 const PAGE = "pages/index/index.js"
 // The spare package is for a Band that refuses the new functions. It must not even name them.
 const spare = process.argv[4] === "spare"
@@ -45,6 +45,15 @@ for (const name of names) {
   if (/\.js(on)?$/.test(name)) {
     content = content.toString().replace(`"versionCode":${version},`, "").replace(/"timeStamp":"[^"]*"/, "")
     if (!spare) content = content.replace(newFeatures.map(feature => `,${JSON.stringify(feature)}`).join(""), "")
+  }
+  // The minifier picks its one-letter names by how often each letter occurs in the file, the list
+  // of features included. Here they are numbered in the order in which they appear.
+  if (name === "app.js") {
+    const letters = []
+    content = content.replace(/(?<![\w$.])[a-z](?![\w$])/g, letter => {
+      if (!letters.includes(letter)) letters.push(letter)
+      return "$" + letters.indexOf(letter)
+    })
   }
   shell.push(`${name} ${sha256(content)}`)
 }
