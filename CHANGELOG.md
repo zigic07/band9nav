@@ -1,5 +1,23 @@
 # Changelog
 
+## Band 9 fork: iOS 0.6.0 (49) and RPK 0.7.0 (47) - 2026-12-25
+
+RPK 46 recognised the phone and showed the map on a real Band 9, but the Band went back to its watch face. These two keep the screen lit and add the speed display and warnings that the owner asked for (ADR 0027). Not yet tried on hardware.
+
+- Keep the Band's screen lit during navigation, and give it back 15 s after a stop, 30 s after arrival and 5 minutes after the last guidance.
+- New layout: clock on top, limit and speed as large signs at the left, the next turn, street and rest of the trip at the bottom.
+- Turn the speed red above the chosen limit plus tolerance and vibrate three times. Vibrate twice before a turn.
+- Show guidance and speed from the first second, before the first map has arrived.
+- Open the app on the Band again when the Band leaves it during navigation, also while the iPhone is locked. A new page on the Band gets its map again.
+- Tell the Band when navigation stops, so that an old map cannot pass for the present place.
+- Fix: after a stop in the middle of a map transfer the next navigation got no map.
+- Fix: an update that waited for its acknowledgement could hold back the guidance of the next navigation.
+- Choose a dark or light map, or a view with large text and without a map.
+- "Cấu hình" has the new sections "Giao diện vòng", "Tốc độ" and "Rung", with buttons to try the vibrations.
+- Report every GPS fix instead of one per metre, so that the speed falls to 0 at a standstill.
+- Build two packages with the same key: 47, and 48 as a spare without lit screen and vibration.
+- Bump iOS to `0.6.0 (49)`. The source manifest stays at `0.7.0 (40)`, RPK 46 keeps its old layout with this build, and Xiaomi wire bytes are unchanged.
+
 ## Band 9 fork: RPK 0.7.0 (46) - 2026-12-25
 
 With iOS 0.6.0 (48) a Band 9 opened the full package built with toolkit 1.1.4 (versionCode 41) and kept it open, but its page stayed on "ĐANG CHỜ KẾT NỐI…" and answered nothing. This package corrects the page. Not yet tried on hardware.

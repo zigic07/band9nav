@@ -1,0 +1,79 @@
+# 0027 The Band stays lit and shows speed, limit and warnings (Band 9 fork)
+
+Status: implemented in iOS 0.6.0 (49) and RPK versionCode 47, hardware acceptance pending.
+
+## Context
+
+On 2026-12-25 the owner reported that the package with versionCode 46 recognised the phone and showed the map on a Band 9 with firmware 2.3.98. The map did not stay: after a while the Band showed its watch face again, and only "Mở app trên vòng" brought the app back.
+
+The page never asked for a lit screen. By default a Band 9 [turns its screen off after 5 s](https://www.mi.com/uk/support/faq/details/KA-231124/), and afterwards it returns to the watch face. [Navil](https://github.com/muliaabdi/navil), a navigation app for the same Band and firmware, calls `setKeepScreenOn` and describes its screen as always on. This is the most likely cause, not a proven one.
+
+The owner also asked for the display that they know from their other navigation app: clock on top, a large limit and speed at the left, the next turn at the bottom, and vibrations before turns and above the limit.
+
+## Decision
+
+The messages are in [Band display v1](../protocol/band-display-v1.md).
+
+### Screen
+
+The page calls `system.brightness.setKeepScreenOn` from its start on, repeats the call every minute and gives the screen back when its time is over. Guidance gives it 5 minutes each time, so a lost iPhone cannot keep the Band lit for ever. "Giữ sáng khi dẫn đường" turns it off for guidance.
+
+### Opening the app again
+
+The iPhone opens the app again during navigation when the page said that it was left and does not come back within 8 s, or when it has not answered for 12 s. It tries three times, 20 s apart. If the rider leaves the app again within a minute after it came back, that is their wish, and the app stays closed.
+
+A new page has another number in `system.hello`. It has no picture, so the iPhone drops what was on its way and sends the guidance at once and the map again. Pages up to version 46 have no number. For them a 20/6 more than 20 s after the previous one counts as a new page.
+
+The answer to 20/6 needs the trusted fingerprint, and the Keychain item cannot be read while the iPhone is locked. The iPhone app therefore remembers the fingerprint from the first time it reads it until it ends or the owner resets the fingerprint. The item itself stays as protected as before.
+
+### Speed and warnings
+
+- The speed comes from the GPS, plus a correction that the owner sets and that applies only while moving. It is `--` when there has been no fix for 5 s, and the page itself takes it away after 8 s without an update. The location client reports every fix instead of one per metre, or the Band would show the last speed while the rider stands still. A picture is not sent again for the same place.
+- The limit is the owner's own, 50 km/h by default. The app does not know the limit of the road, so the ring around it is grey, not red like a traffic sign.
+- The speed turns red at limit plus tolerance (5 km/h by default) and blue again 2 km/h below. After 3 s above it the Band vibrates three times, once per excess and at most every 30 s.
+- The Band vibrates twice at 200 m before a turn, or at the distance the owner sets. A new route to the same turn does not repeat it.
+- The iPhone repeats a vibration until the Band has acknowledged it, for 10 s at most. Later it would no longer belong to what happens on the road.
+
+### Map
+
+The owner chooses a dark map, a light one, or light from 6 to 18 h. The first trial starts with the dark one, which needs less power. The text view covers the map, so no pictures are sent then. Its colours are chosen so that all 16 survive the rounding of the encoder.
+
+### Stopping
+
+`nav.stop` ends the display whenever navigation ends without arriving. Until now the last picture stayed on the Band and looked like the present place.
+
+Stopping while a map was on its way left the link reserved for the cancelled transfer, and the next navigation got no map. The next one now waits for the end of the cancelled one and resets it on the Band.
+
+### Packages
+
+`system.brightness` and `system.vibrator` are new in the manifest. [Xiaomi lists `vibrate` for the Band 9](https://iot.mi.com/vela/quickapp/en/features/system/vibrator.html). Its page about [`setKeepScreenOn`](https://iot.mi.com/vela/quickapp/en/features/system/brightness.html) names no devices, but other apps for the Band 9 use it, Navil and [wrist-navigation](https://github.com/Azure-Sora/wrist-navigation) among them. No package of this project has used either on a Band. The workflow therefore builds two packages with the same key: version 47, and version 48 as a spare without the two functions. The spare can be installed over the main one without a new fingerprint.
+
+Version 46 stays usable with iOS 0.6.0 (49) in its old layout.
+
+## Hardware acceptance cases
+
+Use iOS 0.6.0 (49) and RPK 47. Note the battery of the Band before and after.
+
+1. Connect. The Band opens BlueBandMap and shows "CHỜ LỆNH TỪ IPHONE…" within about 3 s.
+2. Tap both "Rung thử" buttons under "Cấu hình". The Band vibrates twice, then three times.
+3. Start navigation and leave the Band alone for 5 minutes. The screen stays lit, the clock goes on and the speed is 0.
+4. Set the limit to 5 km/h and the tolerance to 0, and walk. The speed turns red, and after 3 s the Band vibrates three times, once. Below 3 km/h it turns blue.
+5. Walk or ride towards a turn. The Band vibrates twice at the chosen distance, once per turn.
+6. Leave the app on the Band. It opens again within about 15 s, with guidance at once and the map later. Leave it again within a minute: it stays closed.
+7. Lock the iPhone and repeat case 6 after more than a minute.
+8. Tap stop on the iPhone. The Band shows "ĐÃ DỪNG DẪN ĐƯỜNG" and turns its screen off by itself.
+9. Stop while a map is on its way and start again. The new navigation gets its map.
+10. During navigation, change to the light map, to the text view and back. The Band follows within a few seconds.
+11. Ride for 30 minutes with a lit screen and note the battery.
+12. Only if the Band does not open version 47: install the spare over it, without resetting the fingerprint. It opens, without lit screen and vibration.
+
+Never read the iPhone or tap anything while riding.
+
+## Unknowns
+
+- Whether firmware 2.3.98 follows `setKeepScreenOn`, also when a palm covers the screen.
+- Whether the Band ends the page when it is left, and whether the page can still say so.
+- How different `long` and `short` vibrations feel.
+- How much battery a lit screen costs.
+- Whether 20/4 brings an app to the front that the Band kept running.
+- After a change from the text view to the map, the last picture may show for a few seconds until the new one arrives.

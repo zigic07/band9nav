@@ -32,3 +32,5 @@ the route-card viewport; `street` is at most 48 UTF-8 bytes.
 Maneuvers are `straight`, `left`, `right`, `uTurn`, `roundabout`, `arrive`.
 Statuses are `navigating`, `gpsLow`, `limitedMap`, `rerouting`, `arrived`.
 While an ACK is pending, the iPhone retains only the newest update.
+
+On the Band 9 fork the update can carry a `hud` object, and then it is accepted without a confirmed scene ([Band display v1](band-display-v1.md)).

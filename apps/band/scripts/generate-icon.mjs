@@ -139,61 +139,6 @@ function paintPixelRGBA(bitmap, imageWidth, imageHeight, x, y, color) {
   bitmap.set(color, (y * imageWidth + x) * 4)
 }
 
-function pointInPolygon(x, y, points) {
-  var inside = false
-  for (let current = 0, previous = points.length - 1; current < points.length; previous = current++) {
-    const a = points[current], b = points[previous]
-    if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside
-  }
-  return inside
-}
-
-function paintAntialiasedPolygonRGBA(bitmap, imageWidth, imageHeight, points, color) {
-  for (let y = 0; y < imageHeight; y += 1) {
-    for (let x = 0; x < imageWidth; x += 1) {
-      var coverage = 0
-      for (let sampleY = 0; sampleY < 4; sampleY += 1) {
-        for (let sampleX = 0; sampleX < 4; sampleX += 1) {
-          if (pointInPolygon(x + (sampleX + 0.5) / 4, y + (sampleY + 0.5) / 4, points)) coverage += 1
-        }
-      }
-      if (coverage) paintPixelRGBA(bitmap, imageWidth, imageHeight, x, y, [
-        color[0], color[1], color[2], Math.round(color[3] * coverage / 16)
-      ])
-    }
-  }
-}
-
-const markerFill = new Uint8Array(30 * 38 * 4)
-paintAntialiasedPolygonRGBA(markerFill, 30, 38,
-  [[15.18, 2], [28, 30.97], [15.03, 26.12], [2, 30.78]], [20, 128, 74, 255])
-const marker = new Uint8Array(30 * 38 * 4)
-for (let y = 0; y < 38; y += 1) {
-  for (let x = 0; x < 30; x += 1) {
-    var touchesFill = false
-    for (let dy = -1; dy <= 1; dy += 1) {
-      for (let dx = -1; dx <= 1; dx += 1) {
-        const neighborX = x + dx, neighborY = y + dy
-        if (neighborX >= 0 && neighborX < 30 && neighborY >= 0 && neighborY < 38 &&
-            markerFill[(neighborY * 30 + neighborX) * 4 + 3] > 0) touchesFill = true
-      }
-    }
-    if (touchesFill) paintPixelRGBA(marker, 30, 38, x, y, [255, 255, 255, 255])
-  }
-}
-for (let y = 0; y < 38; y += 1) {
-  for (let x = 0; x < 30; x += 1) {
-    const offset = (y * 30 + x) * 4, alpha = markerFill[offset + 3]
-    if (!alpha) continue
-    const ratio = alpha / 255
-    marker[offset] = Math.round(markerFill[offset] * ratio + 255 * (1 - ratio))
-    marker[offset + 1] = Math.round(markerFill[offset + 1] * ratio + 255 * (1 - ratio))
-    marker[offset + 2] = Math.round(markerFill[offset + 2] * ratio + 255 * (1 - ratio))
-    marker[offset + 3] = 255
-  }
-}
-await writeRGBA("marker-cursor-v4.png", 30, 38, marker)
-
 const destinationPalette = [[0, 0, 0], [55, 32, 3], [255, 178, 24], [255, 244, 194]]
 const destinationPin = new Uint8Array(28 * 34)
 paintCircle(destinationPin, 28, 34, 14, 12, 11, 1)

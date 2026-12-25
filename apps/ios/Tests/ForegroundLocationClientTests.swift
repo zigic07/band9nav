@@ -29,6 +29,7 @@ final class ForegroundLocationClientTests: XCTestCase {
     func testTemporaryGPSFailureStillDeliversTheNextFix() async throws {
         let manager = TestLocationManager()
         let client = makeClient(manager)
+        XCTAssertEqual(manager.distanceFilter, kCLDistanceFilterNone, "a bike that stands still must report its speed too")
         var iterator = client.locations().makeAsyncIterator()
         client.locationManager(manager, didFailWithError: NSError(domain: kCLErrorDomain, code: 0))
         let fix = CLLocation(latitude: 21, longitude: 106)

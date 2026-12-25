@@ -51,7 +51,7 @@ for (const required of [
   "common/mapbox-directions-LICENSE.txt",
   ...Array.from({ length: 12 }, (_, index) => `common/maneuver-roundabout-${index + 1}.png`),
   ...["straight", "left", "right"].map(direction => `common/maneuver-roundabout-${direction}.png`),
-  "common/marker-cursor-v4.png",
+  "common/marker-disc.png",
   "common/destination-pin.png",
   "common/destination-edge.png",
   ...Array.from({ length: 8 }, (_, index) => `common/destination-edge-${index}.png`)
@@ -62,7 +62,9 @@ if (files.has("common/nav-shade.png")) throw new Error("RPK must use the native 
 const manifest = JSON.parse(files.get("manifest.json").toString("utf8"))
 const expectedFeatures = [
   { name: "system.interconnect" },
-  { name: "system.file" }
+  { name: "system.file" },
+  { name: "system.brightness" },
+  { name: "system.vibrator" }
 ]
 if (manifest.package !== "dev.lordierclaw.bluebandmap.band" || manifest.icon !== "/common/icon.png" ||
     manifest.versionName !== "0.7.0" || manifest.versionCode !== 40 || manifest.minAPILevel !== 1 ||
@@ -81,14 +83,14 @@ for (const name of [
   ...["straight", "left", "right", "uTurn", "roundabout", "arrive"].map(name => `maneuver-${name}.png`),
   ...Array.from({ length: 12 }, (_, index) => `maneuver-roundabout-${index + 1}.png`),
   ...["straight", "left", "right"].map(direction => `maneuver-roundabout-${direction}.png`),
-  "marker-cursor-v4.png",
+  "marker-disc.png",
   ...Array.from({ length: 8 }, (_, index) => `destination-edge-${index}.png`)
 ]) {
   const asset = files.get(`common/${name}`)
-  const marker = name === "marker-cursor-v4.png"
+  const marker = name === "marker-disc.png"
   const maneuver = name.startsWith("maneuver-")
-  const expectedWidth = maneuver ? 44 : marker ? 30 : 24
-  const expectedHeight = maneuver ? 56 : marker ? 38 : 24
+  const expectedWidth = maneuver ? 44 : marker ? 42 : 24
+  const expectedHeight = maneuver ? 56 : marker ? 42 : 24
   if (asset.readUInt32BE(16) !== expectedWidth || asset.readUInt32BE(20) !== expectedHeight || asset[25] !== 6) {
     throw new Error(`compiled ${name} must be ${expectedWidth}x${expectedHeight} RGBA`)
   }
@@ -99,9 +101,9 @@ if (manifest.router.entry !== "pages/index" || Object.keys(manifest.router.pages
   throw new Error("compiled manifest must expose exactly one bridge page")
 }
 const entryCode = files.get("pages/index/index.js").toString("utf8")
-if (!entryCode.includes("system.interconnect") || !entryCode.includes("system.file") ||
+if (!expectedFeatures.every(({ name }) => entryCode.includes(name)) ||
     entryCode.includes("system.crypto") || entryCode.includes("system.router")) {
-  throw new Error("compiled entry must own interconnect and file without unsupported modules")
+  throw new Error("compiled entry must use exactly the features that the manifest declares")
 }
 if (files.has("pages/check/check.js")) {
   throw new Error("compiled RPK must not include the obsolete check route")

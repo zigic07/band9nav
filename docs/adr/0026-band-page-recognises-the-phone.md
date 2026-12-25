@@ -1,6 +1,6 @@
 # 0026 The Band page recognises the phone by any sign (Band 9 fork)
 
-Status: implemented in RPK versionCode 46, hardware acceptance pending.
+Status: implemented in RPK versionCode 46. On 2026-12-25 the owner reported that it recognised the phone and showed the map; cases 3 and 4 are still open. The Band then left the app, see [ADR 0027](0027-band-display-and-lit-screen.md).
 
 ## Context
 

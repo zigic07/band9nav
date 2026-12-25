@@ -16,6 +16,19 @@ final class SnapshotImageEncoderTests: XCTestCase {
         XCTAssertEqual(Array(try rgba(decode(output.data)).prefix(3)), [22, 140, 255])
     }
 
+    func testTheLightMapKeepsItsOwnColours() throws {
+        for color in SnapshotPNGEncoder.lightPalette {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 192, height: 490, bitsPerComponent: 8,
+                bytesPerRow: 192 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(CGColor(red: CGFloat(color.0) / 255, green: CGFloat(color.1) / 255, blue: CGFloat(color.2) / 255, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 192, height: 490))
+            let output = try SnapshotImageEncoder.encode(XCTUnwrap(context.makeImage()), isLight: true)
+            XCTAssertEqual(output.format, .png)
+            XCTAssertEqual(Array(try rgba(decode(output.data)).prefix(3)), [color.0, color.1, color.2])
+        }
+    }
+
     func testRepresentativeMapAvoidsUnnecessaryStopAndWaitChunks() throws {
         let source = try representativeMap(width: 384, height: 980)
         let output = try SnapshotImageEncoder.encode(source)

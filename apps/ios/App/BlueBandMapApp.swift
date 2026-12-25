@@ -17,7 +17,7 @@ struct BlueBandMapApp: App {
     init() {
         let central = BandCentral()
         let cipher = CommonCryptoAESBlockCipher()
-        let trustStore = KeychainTrustedRPKStore()
+        let trustStore = RememberingTrustedRPKStore(KeychainTrustedRPKStore())
         let vietmapKeyStore = KeychainVietmapKeyStore()
         let vietmapTransport = URLSessionHTTPTransport()
         let session = BandSession(

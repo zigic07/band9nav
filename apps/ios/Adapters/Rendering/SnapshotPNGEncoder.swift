@@ -23,7 +23,8 @@ enum SnapshotPNGEncoder {
     static func encode(
         _ image: CGImage,
         profiles: [SnapshotPaletteProfile] = SnapshotPaletteProfile.allCases,
-        blockSizes: [Int] = [1]
+        blockSizes: [Int] = [1],
+        isLight: Bool = false
     ) throws -> SnapshotPNGOutput {
         let cell = image.width == image.height && [128, 256].contains(image.width)
         let width = cell ? 128 : RenderProtocol.viewportWidth
@@ -36,7 +37,7 @@ enum SnapshotPNGEncoder {
         let pixels = try rgbaPixels(image, width: width, height: height)
         var lastSize = 0
         for profile in profiles {
-            let palette = palette(for: profile)
+            let palette = isLight ? lightPalette : palette(for: profile)
             let indices = quantize(pixels, palette: palette)
             for blockSize in blockSizes {
                 let reduced = blockSize == 1 ? indices : IndexedPixelPacking.blocked(
@@ -130,6 +131,14 @@ enum SnapshotPNGEncoder {
         guard CGImageDestinationFinalize(destination) else { throw Error.encodingFailed }
         return output as Data
     }
+
+    /// For the colours of `VietmapLightStyle`, with two greys that smooth the edges of letters.
+    static let lightPalette: [(UInt8, UInt8, UInt8)] = [
+        (243, 241, 236), (235, 233, 226), (220, 217, 210), (207, 204, 196),
+        (207, 232, 201), (169, 211, 232), (241, 223, 220), (255, 224, 138),
+        (255, 255, 255), (31, 116, 238), (11, 79, 168), (139, 148, 165),
+        (143, 182, 245), (58, 63, 69), (106, 111, 117), (164, 167, 170),
+    ]
 
     private static func palette(for profile: SnapshotPaletteProfile) -> [(UInt8, UInt8, UInt8)] {
         let base: [(UInt8, UInt8, UInt8)] = [

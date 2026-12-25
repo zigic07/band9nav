@@ -30,6 +30,78 @@ final class RouteCardRenderCoordinatorTests: XCTestCase {
         XCTAssertEqual(resets, 2)
     }
 
+    /// Stopping in the middle of a picture must not cost the next navigation its map.
+    func testACancelledPictureIsResetBeforeTheNextOne() async throws {
+        let session = WindowedRouteCardSession(deferResults: true)
+        let coordinator = RouteCardRenderCoordinator(session: session)
+        await session.setReceiver { envelope in coordinator.consume(envelope) }
+        let asset = try RenderAsset(kind: .raster, formatVersion: 1, width: 192, height: 490,
+            data: Data(repeating: 0x5A, count: 64), primitives: 0)
+        let first = Task { await coordinator.start(asset: asset) }
+        try await waitForBand(coordinator)
+        coordinator.cancel()
+        XCTAssertEqual(coordinator.failureCode, "TRANSFER_CANCELLED")
+        XCTAssertTrue(coordinator.canRecoverWithoutReconnect)
+        await session.wakeForReset()
+        // At once, while the cancelled operation is still coming to its end.
+        await coordinator.start(asset: asset)
+        guard case .displayed = coordinator.state else {
+            return XCTFail("the next picture must be shown: \(coordinator.state)")
+        }
+        let resets = await session.resetCount
+        XCTAssertEqual(resets, 1)
+        await first.value
+    }
+
+    func testAPageThatStartedAgainNeedsNoReset() async throws {
+        let session = WindowedRouteCardSession(deferResults: true)
+        let coordinator = RouteCardRenderCoordinator(session: session)
+        await session.setReceiver { envelope in coordinator.consume(envelope) }
+        let asset = try RenderAsset(kind: .raster, formatVersion: 1, width: 192, height: 490,
+            data: Data(repeating: 0x5A, count: 64), primitives: 0)
+        let first = Task { await coordinator.start(asset: asset) }
+        try await waitForBand(coordinator)
+        let pending = await session.pendingResult
+        let lostResult = try XCTUnwrap(pending)
+        coordinator.pageRestarted()
+        XCTAssertEqual(coordinator.failureCode, "TRANSFER_PAGE_RESTARTED")
+        XCTAssertFalse(coordinator.requiresReconnect)
+        coordinator.consume(.message(id: "late", source: .band, topic: RenderProtocol.resultTopic, body: lostResult))
+        XCTAssertEqual(coordinator.failureCode, "TRANSFER_PAGE_RESTARTED")
+        await session.wakeForReset()
+        await coordinator.start(asset: asset)
+        guard case .displayed = coordinator.state else {
+            return XCTFail("the new page must get its picture: \(coordinator.state)")
+        }
+        let resets = await session.resetCount
+        XCTAssertEqual(resets, 0, "a new page has nothing to reset")
+        await first.value
+    }
+
+    func testAPageThatStartedAgainReleasesAnEarlierFailure() async throws {
+        let session = WindowedRouteCardSession(failChunks: true)
+        let coordinator = RouteCardRenderCoordinator(session: session)
+        await session.setReceiver { envelope in coordinator.consume(envelope) }
+        let asset = try RenderAsset(kind: .raster, formatVersion: 1, width: 192, height: 490,
+            data: Data(repeating: 0x5A, count: 64), primitives: 0)
+        await coordinator.start(asset: asset)
+        XCTAssertTrue(coordinator.requiresReconnect)
+        coordinator.pageRestarted()
+        XCTAssertFalse(coordinator.requiresReconnect)
+        coordinator.disconnected()
+        coordinator.pageRestarted()
+        XCTAssertFalse(coordinator.canRecoverWithoutReconnect)
+    }
+
+    private func waitForBand(_ coordinator: RouteCardRenderCoordinator) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if case .waitingForBand = coordinator.state { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("the picture did not reach the Band: \(coordinator.state)")
+    }
+
     func testResultAfterFinalACKReturnsToCallerAndAllowsTheNextMap() async throws {
         let session = WindowedRouteCardSession(deferResults: true)
         let coordinator = RouteCardRenderCoordinator(session: session)

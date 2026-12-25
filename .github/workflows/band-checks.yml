@@ -14,8 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Raise it for every package that goes onto a Band, so that the waiting screen tells them apart.
-  BAND9_VERSION_CODE: 46
+  # Raise it by two for every build that goes onto a Band, so that the waiting screen tells the
+  # packages apart. The spare package takes the number after this one.
+  BAND9_VERSION_CODE: 47
 
 jobs:
   test:
@@ -32,27 +33,27 @@ jobs:
         with:
           node-version: '16.20.2'
 
-      - name: Build the Band 9 package
+      - name: Build the Band 9 packages
         run: |
           set -o pipefail
-          file="bluebandmap-band9-v$BAND9_VERSION_CODE.rpk"
           cd "$RUNNER_TEMP"
-          if "$GITHUB_WORKSPACE/apps/band/scripts/build-band9-rpk.sh" "$BAND9_VERSION_CODE" "$PWD/$file" 2>&1 | tee BUILD-REPORT.txt; then
-            echo "::notice title=$file::$(stat -c %s "$file") bytes, SHA-256 $(sha256sum "$file" | cut -c1-64). $(tail -n 1 BUILD-REPORT.txt)"
+          mkdir rpk
+          if "$GITHUB_WORKSPACE/apps/band/scripts/build-band9-rpk.sh" "$BAND9_VERSION_CODE" rpk 2>&1 | tee rpk/BUILD-REPORT.txt; then
+            for file in rpk/*.rpk; do
+              echo "::notice title=$(basename "$file")::$(stat -c %s "$file") bytes, SHA-256 $(sha256sum "$file" | cut -c1-64)"
+            done
           else
             # The log of a workflow can be read only after signing in; an annotation is public. GitHub
             # cuts it after 4,096 characters, so the warnings of npm and the toolkit are left out.
-            reason=$(sed -E '/^(npm WARN|\[(WARN|INFO)\])/d' BUILD-REPORT.txt | tail -n 60 | cut -c1-200)
+            reason=$(sed -E '/^(npm WARN|\[(WARN|INFO)\])/d' rpk/BUILD-REPORT.txt | tail -n 60 | cut -c1-200)
             reason=${reason//'%'/%25}
             echo "::error title=Band 9 package::${reason//$'\n'/%0A}"
             exit 1
           fi
 
-      - name: Upload the Band 9 package
+      - name: Upload the Band 9 packages
         uses: actions/upload-artifact@v4
         with:
           name: band9-rpk-v${{ env.BAND9_VERSION_CODE }}
           if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/bluebandmap-band9-v*.rpk
-            ${{ runner.temp }}/BUILD-REPORT.txt
+          path: ${{ runner.temp }}/rpk/

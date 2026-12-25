@@ -24,7 +24,7 @@ Test with the supported matrix only: one iPhone running iOS 17 or later, one Xia
 
 ## Band 9 fork
 
-Device: Xiaomi Smart Band 9, firmware 2.3.98, paired with an iPhone. Mi Fitness, AstroBox and G Navigation stay closed. The cases are described in [ADR 0024](../adr/0024-phone-launches-band-app.md#hardware-acceptance-cases), [ADR 0025](../adr/0025-android-visit-before-launch.md#hardware-acceptance-cases) and [ADR 0026](../adr/0026-band-page-recognises-the-phone.md#hardware-acceptance-cases).
+Device: Xiaomi Smart Band 9, firmware 2.3.98, paired with an iPhone. Mi Fitness, AstroBox and G Navigation stay closed. The cases are described in [ADR 0024](../adr/0024-phone-launches-band-app.md#hardware-acceptance-cases), [ADR 0025](../adr/0025-android-visit-before-launch.md#hardware-acceptance-cases), [ADR 0026](../adr/0026-band-page-recognises-the-phone.md#hardware-acceptance-cases) and [ADR 0027](../adr/0027-band-display-and-lit-screen.md#hardware-acceptance-cases).
 
 | Case | Expected result with iOS 0.6.0 (47) or later | Result |
 |---|---|---|
@@ -37,10 +37,11 @@ Device: Xiaomi Smart Band 9, firmware 2.3.98, paired with an iPhone. Mi Fitness,
 | 0025-7 Mi Fitness afterwards | Syncs without pairing again | Not run |
 | 0025-8 Band out of range during activation | Gives up with a message; "Kết nối" works once the Band is back | Not run |
 | 0024-1 to 0024-5 | As described there | Partly. On 2026-12-25 the full RPK (41) opened 1.1 s after `tx 20/4` and stayed open; its page stayed on the waiting screen |
-| 0026-1 Connect with RPK 46 | "CHỜ LỆNH TỪ IPHONE…" within about 3 s | Not run |
-| 0026-2 Start navigation | The map appears; the log has `rx 20/9` | Not run |
+| 0026-1 Connect with RPK 46 | "CHỜ LỆNH TỪ IPHONE…" within about 3 s | Partly. The owner reported on 2026-12-25 that the page recognised the phone; the time was not noted |
+| 0026-2 Start navigation | The map appears; the log has `rx 20/9` | Partly. The owner reported on 2026-12-25 that the map appeared and that the Band later returned to its watch face; no log |
 | 0026-3 Disconnect and connect with the app open | The page connects again by itself | Not run |
 | 0026-4 Band out of range and back | The page connects again by itself | Not run |
+| 0027-1 to 0027-12 with iOS 0.6.0 (49) and RPK 47 | As described there | Not run |
 
 ## Map/navigation POC acceptance protocol
 

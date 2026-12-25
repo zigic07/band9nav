@@ -9,7 +9,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    CURRENT_PROJECT_VERSION: 48
+    CURRENT_PROJECT_VERSION: 49
     MARKETING_VERSION: 0.6.0
 
 packages:

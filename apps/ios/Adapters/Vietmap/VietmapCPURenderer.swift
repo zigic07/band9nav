@@ -21,6 +21,7 @@ actor VietmapCPURenderer {
     private var atlasPlane: VietmapSnapshotConfiguration?
     private var atlasKey = ""
     private var atlasProfile: SnapshotPaletteProfile?
+    private var atlasIsLight = false
     private var atlases: [String: CGImage] = [:]
     private var atlasOrder: [String] = []
     private var atlasGeneration = 0
@@ -103,10 +104,11 @@ actor VietmapCPURenderer {
         try Task.checkCancellation()
         selectSource(request.tileMapKey)
         guard abs(cell.column) <= 261, abs(cell.row) <= 261 else { throw VietmapSnapshotRenderer.Error.invalidRequest }
-        if atlasPlane != plane || atlasKey != request.tileMapKey || atlasProfile != request.profile {
+        if atlasPlane != plane || atlasKey != request.tileMapKey || atlasProfile != request.profile || atlasIsLight != request.isLight {
             atlasFlight?.task.cancel(); atlasFlight = nil
             atlases.removeAll(); atlasOrder.removeAll(); atlasGeneration += 1
             atlasPlane = plane; atlasKey = request.tileMapKey; atlasProfile = request.profile
+            atlasIsLight = request.isLight
         }
         let generation = atlasGeneration
         let column = Int(floor(Double(cell.column) / 4)), row = Int(floor(Double(cell.row) / 4))
@@ -146,7 +148,7 @@ actor VietmapCPURenderer {
         guard let pixels = base.cropping(to: crop) else { throw VietmapSnapshotRenderer.Error.imageUnavailable }
         let image = try Self.cellImage(base: pixels, request: request, configuration: plane.window(cellBounds))
         let started = ProcessInfo.processInfo.systemUptime
-        let encoded = try SnapshotPNGEncoder.encode(image, profiles: [request.profile]).data
+        let encoded = try SnapshotPNGEncoder.encode(image, profiles: [request.profile], isLight: request.isLight).data
         performanceObserver?()?("map.cell.encode", ["durationMs": .number((ProcessInfo.processInfo.systemUptime - started) * 1000),
             "bytes": .number(Double(encoded.count))])
         return encoded
@@ -307,7 +309,7 @@ actor VietmapCPURenderer {
         }
         context.translateBy(x: 0, y: CGFloat(pixelHeight))
         context.scaleBy(x: scale, y: -scale)
-        context.setFillColor(VietmapDarkStyle.color(id: "background", type: "background").cgColor)
+        context.setFillColor(VietmapMapPaint.color(id: "background", type: "background", isLight: request.isLight).cgColor)
         context.fill(CGRect(origin: .zero, size: size))
         let fullFrame = !baseOnly && size == CGSize(width: 192, height: 490)
         var occupied = fullFrame ? [CGRect(x: 65, y: 451, width: 62, height: 18)] : [], names = Set<String>()
@@ -318,7 +320,7 @@ actor VietmapCPURenderer {
         for layer in layers(style, request: request, configuration: configuration) {
             try Task.checkCancellation()
             if layer.type == "background" { continue }
-            let color = VietmapDarkStyle.color(id: layer.id, type: layer.type).cgColor
+            let color = VietmapMapPaint.color(id: layer.id, type: layer.type, isLight: request.isLight).cgColor
             context.setFillColor(color); context.setStrokeColor(color)
             let width = min(128, max(0, layer.number("line-width", zoom: configuration.zoom, fallback: 1)))
             let gap = min(128, max(0, layer.number("line-gap-width", zoom: configuration.zoom, fallback: 0)))
@@ -380,7 +382,7 @@ actor VietmapCPURenderer {
                         let name = layer.text(for: feature)
                         guard !name.isEmpty, !names.contains(name), occupied.count < (baseOnly ? 512 : 48) else { continue }
                         if drawLabel(name, lines: lines, context: context, occupied: &occupied, bounds: labelBounds,
-                                     stable: baseOnly) { names.insert(name) }
+                                     stable: baseOnly, isLight: request.isLight) { names.insert(name) }
                         continue
                     }
                     context.beginPath()
@@ -404,7 +406,7 @@ actor VietmapCPURenderer {
         }
         context.setAlpha(1)
         if !baseOnly { VietmapRouteOverlay.draw(request, context: context, project: configuration.point(for:)) }
-        if fullFrame { drawText("© Vietmap", at: CGPoint(x: 96, y: 460), angle: 0, size: 9, context: context) }
+        if fullFrame { drawText("© Vietmap", at: CGPoint(x: 96, y: 460), angle: 0, size: 9, isLight: request.isLight, context: context) }
         guard let image = context.makeImage() else { throw VietmapSnapshotRenderer.Error.imageUnavailable }
         observer?("map.cpu.draw", ["durationMs": .number((ProcessInfo.processInfo.systemUptime - started) * 1000),
             "features": .number(Double(visited)), "culled": .number(Double(culled)),
@@ -415,7 +417,8 @@ actor VietmapCPURenderer {
     // ponytail: labels use the longest visible near-straight run; add glyph-on-curve layout
     // only if device comparisons show a readability loss on curved streets.
     private nonisolated static func drawLabel(_ text: String, lines: [[CGPoint]], context: CGContext,
-                                              occupied: inout [CGRect], bounds: CGRect, stable: Bool) -> Bool {
+                                              occupied: inout [CGRect], bounds: CGRect, stable: Bool,
+                                              isLight: Bool) -> Bool {
         let font = CTFontCreateUIFontForLanguage(.system, 14, "vi" as CFString)!
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text,
             attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
@@ -454,14 +457,14 @@ actor VietmapCPURenderer {
             let box = CGRect(x: center.x - w / 2 - 2, y: center.y - h / 2 - 2, width: w + 4, height: h + 4)
             guard bounds.intersects(box), !occupied.contains(where: { $0.intersects(box) }) else { continue }
             occupied.append(box)
-            drawText(text, at: center, angle: angle, size: 14, context: context)
+            drawText(text, at: center, angle: angle, size: 14, isLight: isLight, context: context)
             return true
         }
         return false
     }
 
     private nonisolated static func drawText(_ text: String, at center: CGPoint, angle: CGFloat,
-                                             size: CGFloat, context: CGContext) {
+                                             size: CGFloat, isLight: Bool, context: CGContext) {
         let font = CTFontCreateUIFontForLanguage(.system, size, "vi" as CFString)!
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -473,8 +476,8 @@ actor VietmapCPURenderer {
         context.textMatrix = .identity
         context.setLineWidth(2.5)
         context.setLineJoin(.round)
-        context.setStrokeColor(VietmapDarkStyle.color(id: "background", type: "background").cgColor)
-        context.setFillColor(VietmapDarkStyle.color(id: "label", type: "symbol").cgColor)
+        context.setStrokeColor(VietmapMapPaint.halo(isLight: isLight).cgColor)
+        context.setFillColor(VietmapMapPaint.color(id: "label", type: "symbol", isLight: isLight).cgColor)
         context.setTextDrawingMode(.stroke)
         context.textPosition = CGPoint(x: -width / 2, y: -(CTFontGetAscent(font) - CTFontGetDescent(font)) / 2)
         CTLineDraw(line, context)

@@ -13,17 +13,43 @@
       <div class="map-frame" if="{{ mapReady || pendingPublication }}">
         <image class="map" for="{{ mapImages }}" tid="token" src="{{ $item.uri }}" style="{{ streamVisible || $item.token !== mapToken ? 'opacity:0;' : 'opacity:1;' }}" @complete="mapComplete($item.token)" @error="mapError($item.token)" />
         <image class="stream-cell" for="{{ streamImages }}" tid="uri" src="{{ $item.uri }}" style="{{ $item.style }}" @complete="streamImageComplete($item.key, $item.uri, $item.token)" @error="streamImageError($item.key, $item.uri, $item.token)" />
-        <text class="stream-attribution" if="{{ streamVisible }}">© Vietmap</text>
         <image class="nav-destination" if="{{ mapReady && navDestinationVisible }}" src="{{ navDestinationPath }}" style="{{ navDestinationStyle }}" />
         <image class="nav-marker" if="{{ mapReady && navMarkerVisible }}" src="{{ navMarkerPath }}" style="{{ navMarkerStyle }}" />
       </div>
-      <div class="nav-header" if="{{ mapReady || pendingPublication || preparedRender }}">
-        <image class="nav-arrow" src="{{ navArrowPath }}" />
-        <text class="nav-distance">{{ navDistance }}</text>
-        <text class="nav-street">{{ navStreet }}</text>
-        <text class="nav-status" if="{{ navStatusVisible }}">{{ navStatus }}</text>
+      <text class="online" if="{{ !idle && !textView && !mapReady }}">ĐANG TẢI BẢN ĐỒ…</text>
+      <div class="panel" if="{{ !idle && !textView }}">
+        <image class="nav-arrow" if="{{ !navFree }}" src="{{ navArrowPath }}" />
+        <text class="nav-distance" if="{{ !navFree }}" style="{{ navDistanceStyle }}">{{ navDistance }}</text>
+        <text class="nav-street" style="{{ navStreetStyle }}">{{ navStreet }}</text>
+        <text class="nav-trip" style="{{ navTripStyle }}">{{ navStatusVisible ? navStatus : navTrip }}</text>
+        <text class="attribution" if="{{ mapReady }}">© Vietmap</text>
       </div>
-      <text class="online" if="{{ !mapReady && !pendingPublication && !preparedRender }}">{{ startupStatus }}</text>
+      <div class="text-page" if="{{ !idle && textView }}">
+        <image class="big-arrow" if="{{ !navFree }}" src="{{ navArrowPath }}" />
+        <text class="big-distance" if="{{ !navFree }}" style="{{ navTextStyle }}">{{ navDistance }}</text>
+        <text class="big-street" style="{{ navTextStyle }}">{{ navStreet }}</text>
+        <text class="big-trip">{{ navStatusVisible ? navStatus : navTrip }}</text>
+      </div>
+      <div class="sign" if="{{ !idle && limitText }}" style="{{ limitStyle }}">
+        <div class="sign-face" style="{{ limitFaceStyle }}">
+          <text class="sign-number" style="{{ limitNumberStyle }}">{{ limitText }}</text>
+        </div>
+      </div>
+      <div class="sign" if="{{ !idle && speedText }}" style="{{ speedStyle }}">
+        <div class="sign-face" style="{{ speedFaceStyle }}">
+          <text class="sign-number" style="{{ speedNumberStyle }}">{{ speedText }}</text>
+          <text class="sign-unit" style="{{ speedUnitStyle }}">km/h</text>
+        </div>
+      </div>
+      <div class="notice" if="{{ !idle && noticeText }}" style="{{ noticeStyle }}">
+        <text class="notice-text">{{ noticeText }}</text>
+      </div>
+      <div class="cover" if="{{ idle }}">
+        <text class="cover-text">{{ startupStatus }}</text>
+      </div>
+      <div class="clock">
+        <text class="clock-text">{{ clockText }}</text>
+      </div>
       <text class="perf-frame" if="{{ perfVisual && mapReady }}">{{ perfFrame }}</text>
     </div>
   </div>
@@ -32,6 +58,8 @@
 <script>
 import interconnect from "@system.interconnect"
 import file from "@system.file"
+import brightness from "@system.brightness"
+import vibrator from "@system.vibrator"
 // BEGIN CORRIDOR MAP
 var corridorMap = (function () {
 // Bounded file/decode bookkeeping; the page owns native file and image callbacks.
@@ -660,14 +688,34 @@ export default {
     streamImages: [],
     mapImages: [],
     mapToken: "",
+    idle: true,
+    clockText: "",
+    textView: false,
+    navFree: false,
     navArrowPath: "/common/maneuver-straight.png",
     navDistance: "—",
+    navDistanceStyle: "",
     navStreet: "",
-    navStatus: "WAITING",
+    navStreetStyle: "",
+    navTextStyle: "",
+    navTrip: "",
+    navTripStyle: "",
+    navStatus: "",
     navStatusVisible: false,
+    limitText: "",
+    limitStyle: "",
+    limitFaceStyle: "",
+    limitNumberStyle: "",
+    speedText: "",
+    speedStyle: "",
+    speedFaceStyle: "",
+    speedNumberStyle: "",
+    speedUnitStyle: "",
+    noticeText: "",
+    noticeStyle: "",
     startupStatus: "CHỜ LỆNH TỪ IPHONE…",
-    navMarkerPath: "/common/marker-cursor-v4.png",
-    navMarkerStyle: "left:81px;top:334px;",
+    navMarkerPath: "/common/marker-disc.png",
+    navMarkerStyle: "left:75px;top:332px;",
     navMarkerVisible: false,
     navDestinationVisible: false,
     navDestinationPath: "/common/destination-pin.png",
@@ -684,6 +732,27 @@ export default {
     this.connection = null
     this.connectionProbeTimer = null
     this.connectionProbeInFlight = false
+    this.pageID = Date.now().toString(36)
+    this.packageBuild = 40
+    this.helloIDs = []
+    this.helloWait = 0
+    this.announced = false
+    this.beatTimer = null
+    this.beats = 0
+    this.screenSeconds = 0
+    this.screenHeld = false
+    this.hidden = false
+    this.quietSeconds = 0
+    this.guiding = false
+    this.hudScene = ""
+    this.hudSequence = -1
+    this.navColor = "#ffffff"
+    this.navLarge = false
+    this.signSize = 80
+    this.speedOver = false
+    this.roadLimit = false
+    this.noticeWarns = false
+    this.lastBuzz = -1
     this.trustsMessages = true
     this.linkSigns = { opens: 0, ready: "…", messages: 0, sent: "", closed: "", error: "" }
     this.destroyed = false
@@ -731,7 +800,79 @@ export default {
     this.streamCleanupDone = false
     this.cleanAbandonedCells()
     this.connected = false
+    this.layoutTexts()
+    this.beat()
+    this.lightScreen(120)
     this.probeConnection()
+  },
+
+  onShow() {
+    var returns = this.hidden
+    this.hidden = false
+    this.askForScreen(this.screenSeconds > 0)
+    if (returns) this.introduce()
+  },
+
+  // Said while there is still time, because the Band may end the page right after this.
+  onHide() {
+    this.hidden = true
+    this.askForScreen(false)
+    this.introduce()
+  },
+
+  // Once a second: the clock, a speed that is no longer true, the time left for a lit screen, and
+  // an introduction that the phone has not acknowledged yet.
+  beat() {
+    var page = this
+    this.beatTimer = setTimeout(function () { page.beat() }, 1000)
+    this.showClock()
+    this.beats += 1
+    if (this.beats % 60 === 0 && this.screenHeld) this.askForScreen(true)
+    this.quietSeconds += 1
+    if (this.quietSeconds === 8 && this.speedText) {
+      this.speedText = "--"
+      this.speedOver = false
+      this.layoutSigns()
+    }
+    if (this.screenSeconds > 0) this.lightScreen(this.screenSeconds - 1)
+    if (this.connected && !this.announced && this.helloWait < 15) {
+      this.helloWait += 1
+      if (this.helloWait % 3 === 0) this.askPhone()
+    }
+  },
+
+  showClock() {
+    var now = new Date()
+    this.clockText = ("0" + now.getHours()).slice(-2) + ":" + ("0" + now.getMinutes()).slice(-2)
+  },
+
+  // A Band turns its screen off after a few seconds and then goes back to the watch face, which
+  // ends the page. So the page keeps the screen on, but not for ever after the last guidance.
+  lightScreen(seconds) {
+    this.screenSeconds = seconds
+    var on = seconds > 0 && !this.hidden
+    if (on !== this.screenHeld) this.askForScreen(on)
+  },
+
+  askForScreen(on) {
+    this.screenHeld = on
+    try { brightness.setKeepScreenOn({ keepScreenOn: on }) } catch (error) {}
+  },
+
+  // The phone decides when to warn and how: "s" is a short, "l" a long vibration. It repeats a
+  // warning until it is acknowledged, so each number counts once.
+  buzz(warning) {
+    if (!this.validBody(warning) || !this.validInteger(warning.id) || warning.id === this.lastBuzz ||
+      typeof warning.pattern !== "string" || !/^[sl]{1,6}$/.test(warning.pattern)) return
+    this.lastBuzz = warning.id
+    var page = this
+    var next = function (index) {
+      if (page.destroyed || index >= warning.pattern.length) return
+      var long = warning.pattern.charAt(index) === "l"
+      try { vibrator.vibrate({ mode: long ? "long" : "short" }) } catch (error) {}
+      if (index + 1 < warning.pattern.length) setTimeout(function () { next(index + 1) }, long ? 1300 : 350)
+    }
+    next(0)
   },
 
   openConnection() {
@@ -765,7 +906,8 @@ export default {
     connection.onopen = function () {
       if (!page.ownsConnection(connection)) return
       page.linkSigns.opens += 1
-      page.unlock(connection)
+      if (page.connected) page.introduce()
+      else page.unlock(connection)
     }
   },
 
@@ -775,6 +917,9 @@ export default {
     this.acceptingMessages = false
     this.connected = false
     this.waiting = true
+    clearTimeout(this.beatTimer)
+    this.beatTimer = null
+    this.lightScreen(0)
     this.stopConnectionPolling()
     this.connectionProbeInFlight = false
     this.resetMapLifecycle()
@@ -826,11 +971,17 @@ export default {
   },
 
   // The phone acknowledges every valid message, so its answer ends the waiting even when the Band
-  // itself reports nothing.
+  // itself reports nothing. The body says what this page can show, that it is another page than the
+  // one before, which has none of the earlier pictures, and whether the rider still sees it.
   askPhone() {
     if (!this.connection) return
     var page = this
     var connection = this.connection
+    var id = this.nextBandMessageID()
+    this.helloIDs.push(id)
+    if (this.helloIDs.length > 8) this.helloIDs.shift()
+    var body = { hud: 1, build: this.packageBuild, page: this.pageID }
+    if (this.hidden) body.hidden = true
     var report = function (result) {
       if (!page.ownsConnection(connection)) return
       page.linkSigns.sent = result
@@ -838,13 +989,19 @@ export default {
     }
     try {
       connection.send({
-        data: { v: 1, id: this.nextBandMessageID(), src: "band", type: "message", topic: "system.hello", body: {} },
+        data: { v: 1, id: id, src: "band", type: "message", topic: "system.hello", body: body },
         success: function () { report("ok") },
         fail: function (data, code) { report(page.codeText(data, code)) }
       })
     } catch (error) {
       report("?")
     }
+  },
+
+  introduce() {
+    this.announced = false
+    this.helloWait = 0
+    this.askPhone()
   },
 
   stopConnectionPolling() {
@@ -862,6 +1019,7 @@ export default {
     this.logRows = []
     this.recentIDs = []
     this.logText = "Echo ready."
+    if (!this.announced) this.introduce()
   },
 
   lock(reason) {
@@ -871,8 +1029,10 @@ export default {
     // phone is back only from the next probe on.
     this.trustsMessages = false
     this.connected = false
+    this.announced = false
     this.connectionProbeInFlight = false
     this.resetMapLifecycle()
+    this.showIdle("CHỜ LỆNH TỪ IPHONE…")
     this.waiting = true
     this.showLinkSigns()
     this.scheduleConnectionProbe()
@@ -924,8 +1084,6 @@ export default {
     this.lifecycleEpoch = this.lifecycleEpoch + 1
     this.navScene = ""
     this.navSequence = -1
-    this.navStatus = "WAITING"
-    this.navStatusVisible = false
     this.navMarkerVisible = false
     this.navDestinationVisible = false
     this.startupStatus = "CHỜ LỆNH TỪ IPHONE…"
@@ -963,20 +1121,112 @@ export default {
 
   restorePreparedNavigation() {
     var previous = this.preparedRender && this.preparedRender.previousNavigation
-    if (previous) {
-      this.navArrowPath = previous.arrowPath
-      this.navDistance = previous.distance
-      this.navStreet = previous.street
-      this.navStatus = previous.status
-      this.navStatusVisible = previous.statusVisible
-    } else {
-      this.navArrowPath = "/common/maneuver-straight.png"
-      this.navDistance = "—"
-      this.navStreet = ""
-      this.navStatus = "WAITING"
-      this.navStatusVisible = false
+    if (previous) this.showNavigation(previous)
+    else if (!this.guiding) {
+      this.showNavigation({
+        arrowPath: "/common/maneuver-straight.png", distance: "—", street: "", status: "", statusVisible: false
+      })
     }
     this.preparedRender = null
+    if (!this.confirmedMap && !this.guiding) this.idle = true
+  },
+
+  // Covers everything, so that old guidance or an old picture cannot pass for the present place.
+  showIdle(text) {
+    this.idle = true
+    this.startupStatus = text
+    this.guiding = false
+    this.hudScene = ""
+    this.hudSequence = -1
+    this.applyHUD({})
+  },
+
+  showNavigation(navigation) {
+    this.navArrowPath = navigation.arrowPath
+    this.navDistance = navigation.distance
+    this.navStreet = navigation.street
+    this.navStatus = navigation.status
+    this.navStatusVisible = navigation.statusVisible
+    this.layoutTexts()
+  },
+
+  // What the phone may add to its guidance. Every part is optional and checked on its own, so that
+  // one that this page does not understand cannot take the others away.
+  applyHUD(hud) {
+    this.quietSeconds = 0
+    this.textView = hud.view === "text"
+    this.navFree = hud.free === true
+    this.navLarge = hud.large === true
+    this.navColor = typeof hud.color === "string" && /^#[0-9a-f]{6}$/.test(hud.color) ? hud.color : "#ffffff"
+    this.navTrip = this.validLabel(hud.trip) ? hud.trip : ""
+    this.signSize = this.validInteger(hud.size) && hud.size >= 56 && hud.size <= 86 ? hud.size : 80
+    this.limitText = this.validInteger(hud.limit) && hud.limit >= 1 && hud.limit <= 299 ? String(hud.limit) : ""
+    this.roadLimit = hud.road === true
+    var known = this.validInteger(hud.speed) && hud.speed >= 0 && hud.speed <= 299
+    this.speedText = known ? String(hud.speed) : hud.speed === -1 ? "--" : ""
+    this.speedOver = known && hud.over === true
+    var notice = this.validBody(hud.notice) && this.validLabel(hud.notice.text) ? hud.notice : null
+    this.noticeText = notice ? notice.text : ""
+    this.noticeWarns = !!notice && notice.warn === true
+    this.layoutTexts()
+    this.layoutSigns()
+    this.buzz(hud.buzz)
+  },
+
+  validLabel(text) {
+    return typeof text === "string" && text.length > 0 && this.utf8Length(text) <= 48
+  },
+
+  // The largest letters with which a text fits, counting a letter as 0.6 times as wide as high.
+  fitText(text, width, largest, smallest) {
+    return Math.max(smallest, Math.min(largest, Math.floor(width / (0.6 * Math.max(1, text.length)))))
+  },
+
+  layoutTexts() {
+    var color = "color:" + this.navColor + ";"
+    this.navTextStyle = color
+    this.navDistanceStyle = "font-size:" + this.fitText(this.navDistance, 116, this.navLarge ? 40 : 35, 24) + "px;" + color
+    var street = this.fitText(this.navStreet, 154, this.navLarge ? 26 : 23, 13)
+    this.navStreetStyle = "top:" + (41 + Math.floor((23 - street) * 0.6)) + "px;font-size:" + street + "px;" + color
+    this.navTripStyle = "font-size:" + this.fitText(this.navStatusVisible ? this.navStatus : this.navTrip, 122, 14, 11) +
+      "px;color:" + (this.navStatusVisible ? "#ffd166" : "#b9c3d1") + ";"
+  },
+
+  circleStyle(size, color) {
+    return "width:" + size + "px;height:" + size + "px;border-radius:" + size / 2 + "px;background-color:" + color + ";"
+  },
+
+  numberStyle(text, size, color) {
+    return "font-size:" + Math.floor(size * (text.length > 2 ? 0.4 : 0.55)) + "px;color:" + color + ";"
+  },
+
+  // Both signs are as large as fits beside the route, which runs up the middle of the map. The text
+  // view has no route and puts them side by side. Red means too fast, or a limit set by the road.
+  layoutSigns() {
+    var both = this.limitText && this.speedText
+    var size = !this.textView ? this.signSize : both ? 84 : 100
+    var left = !this.textView ? Math.min(10, 90 - size) : both ? 8 : 46
+    var top = 56
+    if (this.limitText) {
+      var rim = Math.floor(size / 10)
+      this.limitStyle = "left:" + left + "px;top:" + top + "px;" + this.circleStyle(size, this.roadLimit ? "#d8232a" : "#6b7280")
+      this.limitFaceStyle = this.circleStyle(size - 2 * rim, "#ffffff")
+      this.limitNumberStyle = this.numberStyle(this.limitText, size, "#111111")
+      if (this.textView) left += size + 8
+      else top += size + 4
+    }
+    if (this.speedText) {
+      this.speedStyle = "left:" + left + "px;top:" + top + "px;" + this.circleStyle(size, "#ffffff")
+      this.speedFaceStyle = this.circleStyle(size - 8, this.speedOver ? "#d8232a" : "#1464d2")
+      this.speedNumberStyle = this.numberStyle(this.speedText, size - 4, "#ffffff")
+      this.speedUnitStyle = "font-size:" + Math.floor(size * 0.16) + "px;"
+      top += size + 4
+    } else if (this.textView) top += size + 4
+    if (this.noticeText) {
+      var width = Math.min(172, 20 + Math.ceil(this.noticeText.length * 8.4))
+      this.noticeStyle = "left:" + (this.textView ? Math.floor((192 - width) / 2) : 10) + "px;top:" + top + "px;width:" + width +
+        "px;border-color:" + (this.noticeWarns ? "#f5b700" : "#8a94a3") + ";"
+    }
   },
 
   utf8Length(text) {
@@ -1034,11 +1284,9 @@ export default {
       try { message = JSON.parse(message) } catch (error) { return }
     }
     if (!this.validEnvelope(message, "ios")) return
+    if (message.type === "ack") this.acknowledge(message.id)
     this.unlock(this.connection)
-    if (message.type === "ack") {
-      this.acknowledge(message.id)
-      return
-    }
+    if (message.type === "ack") return
 
     if (message.topic === "diagnostics.get") {
       var request = message.body.request
@@ -1127,8 +1375,20 @@ export default {
       return
     }
     if (message.topic === "nav.status") {
-      var startupLabels = { locating: "LOCATING", gpsLow: "GPS LOW" }
-      if (message.body && startupLabels[message.body.status]) this.startupStatus = startupLabels[message.body.status]
+      var startupLabels = { locating: "ĐANG ĐỊNH VỊ…", gpsLow: "GPS YẾU, ĐANG CHỜ…" }
+      if (startupLabels[message.body.status]) {
+        this.startupStatus = startupLabels[message.body.status]
+        this.lightScreen(300)
+      }
+      this.buzz(message.body.buzz)
+      if (message.body.hello === true) this.introduce()
+      this.rememberSuccess(message.id)
+      this.sendACK(message.id)
+      return
+    }
+    if (message.topic === "nav.stop") {
+      this.showIdle("ĐÃ DỪNG DẪN ĐƯỜNG")
+      this.lightScreen(15)
       this.rememberSuccess(message.id)
       this.sendACK(message.id)
       return
@@ -1181,8 +1441,14 @@ export default {
     var body = message.body
     var maneuvers = ["straight", "left", "right", "uTurn", "roundabout", "arrive"]
     var statuses = ["navigating", "gpsLow", "limitedMap", "rerouting", "arrived"]
-    var currentScene = this.confirmedMap && this.confirmedMap.scene
-    var valid = body && body.scene === currentScene && this.validInteger(body.seq) && body.seq > this.navSequence &&
+    var hud = this.validBody(body.hud) ? body.hud : null
+    // Only positions belong to a picture. With display data the rest holds without one, or with
+    // another one, so the rider is guided from the first second.
+    var onMap = !!this.confirmedMap && body.scene === this.confirmedMap.scene
+    var newer = this.validInteger(body.seq) && (onMap ? body.seq > this.navSequence :
+      !!hud && renderProtocol.validIdentifier(body.scene) &&
+      (body.scene !== this.hudScene || body.seq > this.hudSequence))
+    var valid = newer &&
       this.validInteger(body.x) && body.x >= 0 && body.x < this.MAP_WIDTH &&
       this.validInteger(body.y) && body.y >= 0 && body.y < this.MAP_HEIGHT &&
       this.validInteger(body.heading) && body.heading >= 0 && body.heading < 8 &&
@@ -1191,14 +1457,12 @@ export default {
       maneuvers.indexOf(body.maneuver) >= 0 && statuses.indexOf(body.status) >= 0 &&
       validRoundaboutExit(body) && validDestination(body)
     if (valid) {
-      var labels = { navigating: "NAVIGATING", gpsLow: "GPS LOW", limitedMap: "LIMITED MAP", rerouting: "REROUTING", arrived: "ARRIVED" }
-      this.navScene = body.scene
-      this.navSequence = body.seq
-      this.navMarkerVisible = true
-      this.navMarkerPath = "/common/marker-cursor-v4.png"
+      var labels = { navigating: "", gpsLow: "GPS yếu", limitedMap: "Thiếu bản đồ", rerouting: "Đang tìm lại đường", arrived: "Đã đến nơi" }
+      this.idle = false
+      this.guiding = this.guiding || !!hud
       var navigation = {
         arrowPath: maneuverPath(body),
-        distance: body.status === "arrived" ? "ARRIVED" : this.formatDistance(body.distanceM),
+        distance: body.status === "arrived" ? "Đã đến" : this.formatDistance(body.distanceM),
         street: body.street,
         status: labels[body.status],
         statusVisible: body.status !== "navigating"
@@ -1206,13 +1470,20 @@ export default {
       if (this.preparedRender && this.preparedRender.preview && this.preparedRender.sceneId !== body.scene) {
         this.preparedRender.previousNavigation = navigation
       }
-      this.navArrowPath = navigation.arrowPath
-      this.navDistance = navigation.distance
-      this.navStreet = navigation.street
-      this.navStatus = navigation.status
-      this.navStatusVisible = navigation.statusVisible
-      this.navMarkerStyle = "left:81px;top:334px;"
-      if (!this.streamVisible || body.status === "arrived") this.applyDestination(body)
+      this.showNavigation(navigation)
+      if (onMap) {
+        this.navScene = body.scene
+        this.navSequence = body.seq
+        this.navMarkerVisible = true
+        this.navMarkerPath = "/common/marker-disc.png"
+        this.navMarkerStyle = "left:75px;top:332px;"
+        if (!this.streamVisible || body.status === "arrived") this.applyDestination(body)
+      } else {
+        this.hudScene = body.scene
+        this.hudSequence = body.seq
+      }
+      this.applyHUD(hud || {})
+      this.lightScreen(hud && hud.screen === "auto" ? 0 : body.status === "arrived" ? 30 : 300)
     }
     this.rememberSuccess(message.id)
     this.sendACK(message.id)
@@ -1550,14 +1821,16 @@ export default {
     }
     this.preparedRender = result.prepared
     this.preparedRender.preparedAt = Date.now()
-    if (!this.confirmedMap) {
-      if (result.prepared.preview) {
-        this.navArrowPath = maneuverPath(result.prepared.preview)
-        this.navDistance = this.formatDistance(result.prepared.preview.distanceM)
-        this.navStreet = result.prepared.preview.street
-      }
-      this.navStatus = "LOADING MAP"
-      this.navStatusVisible = true
+    this.idle = false
+    this.lightScreen(300)
+    if (!this.confirmedMap && !this.guiding && result.prepared.preview) {
+      this.showNavigation({
+        arrowPath: maneuverPath(result.prepared.preview),
+        distance: this.formatDistance(result.prepared.preview.distanceM),
+        street: result.prepared.preview.street,
+        status: "",
+        statusVisible: false
+      })
     }
     this.sendEnvelope({
       v: 1,
@@ -1612,8 +1885,9 @@ export default {
   },
 
   formatDistance(distanceM) {
-    if (distanceM < 1000) return distanceM + " m"
-    return Math.round(distanceM / 100) / 10 + " km"
+    var metres = distanceM < 100 ? distanceM : Math.round(distanceM / 10) * 10
+    if (metres < 1000) return metres + " m"
+    return String(Math.round(distanceM / 100) / 10).replace(".", ",") + " km"
   },
 
   validRun(run) {
@@ -2216,6 +2490,7 @@ export default {
   },
 
   acknowledge(id) {
+    if (this.helloIDs.indexOf(id) >= 0) this.announced = true
     for (var index = 0; index < this.logRows.length; index = index + 1) {
       var row = this.logRows[index]
       if (row.id === id && row.outgoing) {
@@ -2265,8 +2540,8 @@ export default {
       return
     }
     this.navMarkerVisible = true
-    this.navMarkerPath = "/common/marker-cursor-v4.png"
-    this.navMarkerStyle = "left:81px;top:334px;"
+    this.navMarkerPath = "/common/marker-disc.png"
+    this.navMarkerStyle = "left:75px;top:332px;"
     this.applyDestination(preview)
   },
 
@@ -2311,10 +2586,6 @@ export default {
     this.navScene = publication.scene || ""
     this.perfFrame = "f" + (publication.scene || "").slice(-6)
     this.navSequence = -1
-    if (!priorMap) {
-      this.navStatus = "WAITING"
-      this.navStatusVisible = false
-    }
     this.applyPreviewOverlay(publication.preview)
     publication.applyMs = this.perfElapsed(applyStartedAt)
     var cleanupStartedAt = this.perfNow()
@@ -2394,20 +2665,35 @@ export default {
 .mark-text { font-size: 46px; font-weight: bold; color: #ffffff; }
 .title { margin-top: 18px; font-size: 22px; font-weight: bold; color: #ffffff; }
 .status { margin-top: 12px; font-size: 14px; font-weight: bold; color: #5dffb0; }
-.online { position: absolute; left: 12px; top: 215px; width: 168px; font-size: 15px; font-weight: bold; text-align: center; color: #5dffb0; }
+.online { position: absolute; left: 12px; top: 262px; width: 168px; font-size: 15px; font-weight: bold; text-align: center; color: #5dffb0; }
 .detail { margin-top: 14px; width: 164px; height: 76px; font-size: 14px; lines: 4; text-align: center; color: #a9bdd6; }
 .version { margin-top: 22px; font-size: 13px; color: #7897b8; }
 .link-note { margin-top: 14px; width: 168px; font-size: 15px; lines: 4; text-align: center; color: #ffffff; }
-.nav-header { position: absolute; left: 0; top: 0; width: 192px; height: 102px; }
-.nav-arrow { position: absolute; left: 22px; top: 34px; width: 44px; height: 56px; }
-.nav-distance { position: absolute; left: 68px; top: 32px; width: 88px; font-size: 26px; font-weight: bold; text-align: center; color: #ffffff; }
-.nav-street { position: absolute; left: 62px; top: 66px; width: 100px; height: 22px; font-size: 14px; lines: 1; text-align: center; color: #ffffff; }
-.nav-status { position: absolute; left: 62px; top: 86px; width: 94px; font-size: 10px; font-weight: bold; text-align: right; color: #5dffb0; }
+.panel { position: absolute; left: 0; top: 376px; width: 192px; height: 114px; border-radius: 24px; background-color: #20242b; }
+.nav-arrow { position: absolute; left: 17px; top: -4px; width: 44px; height: 56px; }
+.nav-distance { position: absolute; left: 62px; top: 1px; width: 116px; font-weight: bold; text-align: center; }
+.nav-street { position: absolute; left: 19px; width: 154px; font-weight: bold; lines: 1; text-align: center; }
+.nav-trip { position: absolute; left: 35px; top: 68px; width: 122px; lines: 1; text-align: center; }
+.attribution { position: absolute; left: 65px; top: 85px; width: 62px; font-size: 9px; text-align: center; color: #8a94a3; }
+.text-page { position: absolute; left: 0; top: 0; width: 192px; height: 490px; background-color: #000000; }
+.big-arrow { position: absolute; left: 57px; top: 176px; width: 77px; height: 98px; object-fit: contain; }
+.big-distance { position: absolute; left: 10px; top: 268px; width: 172px; font-size: 46px; font-weight: bold; text-align: center; }
+.big-street { position: absolute; left: 10px; top: 328px; width: 172px; font-size: 24px; font-weight: bold; lines: 2; text-align: center; }
+.big-trip { position: absolute; left: 14px; top: 394px; width: 164px; font-size: 18px; lines: 1; text-align: center; color: #ffd166; }
+.sign, .sign-face { flex-direction: column; justify-content: center; align-items: center; }
+.sign { position: absolute; }
+.sign-number { font-weight: bold; text-align: center; }
+.sign-unit { font-weight: bold; text-align: center; color: #ffffff; }
+.notice { position: absolute; height: 28px; border-radius: 14px; border-width: 2px; justify-content: center; align-items: center; background-color: #111111; }
+.notice-text { font-size: 15px; font-weight: bold; lines: 1; text-align: center; color: #ffffff; }
+.cover { position: absolute; left: 0; top: 0; width: 192px; height: 490px; background-color: #07162b; }
+.cover-text { position: absolute; left: 14px; top: 215px; width: 164px; font-size: 17px; font-weight: bold; lines: 3; text-align: center; color: #5dffb0; }
+.clock { position: absolute; left: 46px; top: 0; width: 100px; height: 40px; border-radius: 18px; background-color: #3a3f47; }
+.clock-text { position: absolute; left: 0; top: 11px; width: 100px; font-size: 20px; font-weight: bold; text-align: center; color: #ffffff; }
 .map-frame { width: 192px; height: 490px; position: relative; background-color: #050e16; }
 .map { position: absolute; left: 0; top: 0; width: 192px; height: 490px; object-fit: contain; }
 .stream-cell { position: absolute; width: 128px; height: 128px; object-fit: contain; }
-.stream-attribution { position: absolute; left: 65px; top: 451px; width: 62px; height: 18px; font-size: 9px; text-align: center; color: #f4f3e5; }
 .nav-destination { position: absolute; width: 28px; }
-.nav-marker { position: absolute; width: 30px; height: 38px; object-fit: contain; }
-.perf-frame { position: absolute; left: 51px; top: 424px; width: 90px; height: 18px; font-size: 11px; color: #ffffff; background-color: #07162b; text-align: center; }
+.nav-marker { position: absolute; width: 42px; height: 42px; object-fit: contain; }
+.perf-frame { position: absolute; left: 51px; top: 306px; width: 90px; height: 18px; font-size: 11px; color: #ffffff; background-color: #07162b; text-align: center; }
 </style>

@@ -21,6 +21,7 @@ struct VietmapSnapshotRequest: Sendable {
     let tileMapKey: String
     var profile: SnapshotPaletteProfile = .colors32Labels
     var zoomOverride: Double? = nil
+    var isLight = false
 }
 
 struct VietmapSnapshotConfiguration: Equatable, Sendable {
@@ -250,6 +251,38 @@ enum VietmapDarkStyle {
     }
 }
 
+/// The light map of the Band (ADR 0027). Every colour is one of `SnapshotPNGEncoder.lightPalette`.
+enum VietmapLightStyle {
+    static let haloHex = "#ffffff"
+
+    static func colorHex(id: String, type: String) -> String {
+        let id = id.lowercased()
+        switch type.lowercased() {
+        case "background": return "#f3f1ec"
+        case "fill" where id.contains("water") || id.contains("ocean"): return "#a9d3e8"
+        case "fill" where id.contains("park") || id.contains("grass") || id.contains("wood"): return "#cfe8c9"
+        case "fill" where id.contains("hospital") || id.contains("school"): return "#f1dfdc"
+        case "fill" where id.contains("building"): return "#dcd9d2"
+        case "fill": return "#ebe9e2"
+        case "line" where id.contains("casing") || id.contains("rail"): return "#cfccc4"
+        case "line" where id.contains("primary") || id.contains("motorway") || id.contains("trunk"): return "#ffe08a"
+        case "line": return "#ffffff"
+        case "symbol": return "#3a3f45"
+        default: return "#ebe9e2"
+        }
+    }
+}
+
+enum VietmapMapPaint {
+    static func color(id: String, type: String, isLight: Bool) -> UIColor {
+        VietmapDarkStyle.color(hex: isLight ? VietmapLightStyle.colorHex(id: id, type: type) : VietmapDarkStyle.colorHex(id: id, type: type))
+    }
+
+    static func halo(isLight: Bool) -> UIColor {
+        isLight ? VietmapDarkStyle.color(hex: VietmapLightStyle.haloHex) : VietmapDarkStyle.color(id: "background", type: "background")
+    }
+}
+
 struct VietmapRouteOverlay {
     enum Kind: Equatable { case subdued, traveled, context, activeCasing, active }
     struct Command: Equatable { let kind: Kind; let width: CGFloat }
@@ -258,6 +291,16 @@ struct VietmapRouteOverlay {
     static let contextColorHex = "#31577f"
     static let activeCasingColorHex = "#071622"
     static let activeColorHex = "#168cff"
+
+    static func colorHex(of kind: Kind, isLight: Bool) -> String {
+        switch kind {
+        case .subdued: isLight ? "#8fb6f5" : subduedColorHex
+        case .traveled: isLight ? "#8b94a5" : traveledColorHex
+        case .context: isLight ? "#8fb6f5" : contextColorHex
+        case .activeCasing: isLight ? "#0b4fa8" : activeCasingColorHex
+        case .active: isLight ? "#1f74ee" : activeColorHex
+        }
+    }
 
     static func commands(for request: VietmapSnapshotRequest) -> [Command] {
         [Command(kind: .subdued, width: 3), Command(kind: .traveled, width: 4),
@@ -274,11 +317,16 @@ struct VietmapRouteOverlay {
         context.setLineDash(phase: 0, lengths: [])
         context.setLineCap(.round)
         context.setLineJoin(.round)
-        drawPath(request.overlayGeometry.subdued, color: VietmapDarkStyle.color(hex: subduedColorHex).cgColor, width: 3, context: context, project: project)
-        drawPath(request.overlayGeometry.traveled, color: VietmapDarkStyle.color(hex: traveledColorHex).cgColor, width: 4, context: context, project: project)
-        drawPath(request.overlayGeometry.context, color: VietmapDarkStyle.color(hex: contextColorHex).cgColor, width: 4, context: context, project: project)
-        drawPath(request.overlayGeometry.active, color: VietmapDarkStyle.color(hex: activeCasingColorHex).cgColor, width: 10, context: context, project: project)
-        drawPath(request.overlayGeometry.active, color: VietmapDarkStyle.color(hex: activeColorHex).cgColor, width: 6, context: context, project: project)
+        for command in commands(for: request) {
+            let points = switch command.kind {
+            case .subdued: request.overlayGeometry.subdued
+            case .traveled: request.overlayGeometry.traveled
+            case .context: request.overlayGeometry.context
+            case .activeCasing, .active: request.overlayGeometry.active
+            }
+            let color = VietmapDarkStyle.color(hex: colorHex(of: command.kind, isLight: request.isLight))
+            drawPath(points, color: color.cgColor, width: command.width, context: context, project: project)
+        }
         context.restoreGState()
     }
 
@@ -334,6 +382,7 @@ final class VietmapSnapshotRenderer: NSObject, MGLMapSnapshotterDelegate {
     private var hasWarmStyle = false
     private var renderCacheState = "cold"
     private var profile: SnapshotPaletteProfile = .colors32Labels
+    private var isLight = false
     private var applicationActive = true
     private var deadlineTask: Task<Void, Never>?
     private var renderGeneration = 0
@@ -413,6 +462,7 @@ final class VietmapSnapshotRenderer: NSObject, MGLMapSnapshotterDelegate {
         retainedSymbolLayers = 0
         renderCacheState = hasWarmStyle ? "warm" : "cold"
         profile = request.profile
+        isLight = request.isLight
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -457,7 +507,7 @@ final class VietmapSnapshotRenderer: NSObject, MGLMapSnapshotterDelegate {
                 style.removeLayer(layer)
                 continue
             }
-            let color = NSExpression(forConstantValue: VietmapDarkStyle.color(id: layer.identifier, type: type))
+            let color = NSExpression(forConstantValue: VietmapMapPaint.color(id: layer.identifier, type: type, isLight: isLight))
             if let layer = layer as? MGLBackgroundStyleLayer { layer.backgroundColor = color }
             if let layer = layer as? MGLFillStyleLayer {
                 layer.fillColor = color
@@ -466,7 +516,7 @@ final class VietmapSnapshotRenderer: NSObject, MGLMapSnapshotterDelegate {
             if let layer = layer as? MGLLineStyleLayer { layer.lineColor = color }
             if let layer = layer as? MGLSymbolStyleLayer {
                 layer.textColor = color
-                layer.textHaloColor = NSExpression(forConstantValue: VietmapDarkStyle.color(id: "background", type: "background"))
+                layer.textHaloColor = NSExpression(forConstantValue: VietmapMapPaint.halo(isLight: isLight))
                 if VietmapStyleLayerPolicy.isRoadLabel(id: layer.identifier) {
                     layer.textFontSize = NSExpression(forConstantValue: VietmapRoadLabelStyle.textSize)
                     layer.textHaloWidth = NSExpression(forConstantValue: VietmapRoadLabelStyle.haloWidth)

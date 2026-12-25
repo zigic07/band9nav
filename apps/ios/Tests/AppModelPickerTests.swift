@@ -1673,7 +1673,10 @@ final class AppModelPickerTests: XCTestCase {
         installed: [ThirdPartyAppIdentity],
         location: ForegroundLocationClient? = nil,
         navigationConfigured: Bool = false,
-        sender: (any RouteCardSessionSending)? = nil
+        sender: (any RouteCardSessionSending)? = nil,
+        routeTransport: (any MapHTTPTransport)? = nil,
+        uptime: @escaping @MainActor () -> Double = { ProcessInfo.processInfo.systemUptime },
+        heartbeat: Duration = .seconds(1)
     ) throws -> (AppModel, LaunchBandTransport) {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "band-launch-" + UUID().uuidString))
         let authKey = try AuthKey(bytes: Data((0x00..<0x10).map(UInt8.init)))
@@ -1706,9 +1709,12 @@ final class AppModelPickerTests: XCTestCase {
             authMode: .valid(authKey),
             location: location,
             navigationConfigured: navigationConfigured,
+            routeTransport: routeTransport,
             defaults: defaults,
             sender: sender,
-            session: session
+            session: session,
+            uptime: uptime,
+            heartbeat: heartbeat
         )
         return (model, transport)
     }
@@ -1734,7 +1740,9 @@ final class AppModelPickerTests: XCTestCase {
         render: (@MainActor (VietmapSnapshotRequest) async throws -> VietmapSnapshotOutput)? = nil,
         cellRender: @escaping @Sendable (VietmapSnapshotRequest, VietmapSnapshotConfiguration, CorridorCell) async throws -> Data = { _, _, _ in Data() },
         replayFactory: @escaping @MainActor (Bool) -> NavigationReplay = { NavigationReplay(fullFlow: $0) },
-        activation: BandActivationTiming = BandActivationTiming()
+        activation: BandActivationTiming = BandActivationTiming(),
+        uptime: @escaping @MainActor () -> Double = { ProcessInfo.processInfo.systemUptime },
+        heartbeat: Duration = .seconds(1)
     ) -> AppModel {
         let cipher = PickerCipher()
         let trustStore = PickerTrustStore()
@@ -1764,8 +1772,365 @@ final class AppModelPickerTests: XCTestCase {
             performanceTrace: PerformanceTraceRecorder(directory: FileManager.default.temporaryDirectory
                 .appendingPathComponent("trace-tests-" + UUID().uuidString)),
             replayFactory: replayFactory,
-            activation: activation
+            activation: activation,
+            uptime: uptime,
+            heartbeat: heartbeat
         )
+    }
+
+    // MARK: - Band display (ADR 0027)
+
+    func testTheNewPageGuidesBeforeTheFirstMapIsThere() async throws {
+        let ride = try makeRide(render: { _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() })
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 16)
+        await waitUntil { await !ride.sender.updates.isEmpty }
+        let updates = await ride.sender.updates
+        let update = try XCTUnwrap(updates.last), hud = try XCTUnwrap(object(update["hud"]))
+        XCTAssertEqual(update["status"], .string("navigating"))
+        XCTAssertEqual(update["distanceM"], .number(111))
+        XCTAssertEqual(hud["speed"], .number(58))
+        XCTAssertEqual(hud["limit"], .number(50))
+        XCTAssertEqual(hud["over"], .bool(true))
+        XCTAssertEqual(hud["screen"], .string("on"))
+        XCTAssertEqual(hud["size"], .number(80))
+        XCTAssertEqual(object(hud["buzz"])?["pattern"], .string("ll"), "the turn is 111 m ahead")
+        ride.move(0.0001, speed: 16)
+        await waitUntil { await ride.sender.updates.count > updates.count }
+        let next = await ride.sender.updates.last
+        XCTAssertNil(object(next?["hud"])?["buzz"], "the Band has acknowledged the vibration")
+    }
+
+    func testAStandingBikeKeepsReportingButGetsNoSecondMapOfThePlace() async throws {
+        let ride = try makeRide()
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { ride.model.routePreviewPNG != nil }
+        for _ in 0..<6 {
+            ride.move(0, speed: 0)
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        await waitUntil { await self.object(ride.sender.updates.last?["hud"])?["speed"] == .number(0) }
+        let maps = await ride.sender.count("render.prepare")
+        XCTAssertEqual(maps, 1)
+        ride.move(0.0002, speed: 5)
+        await waitUntil({ await ride.sender.count("render.prepare") == 2 }, timeout: .seconds(3))
+    }
+
+    func testAnOlderPageKeepsTheMessagesItKnows() async throws {
+        let ride = try makeRide()
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: nil)
+        ride.move(0, speed: 16)
+        await waitUntil { ride.model.routePreviewPNG != nil }
+        ride.move(0.0001, speed: 16)
+        await waitUntil { await !ride.sender.updates.isEmpty }
+        let updates = await ride.sender.updates
+        XCTAssertTrue(updates.allSatisfy { $0["hud"] == nil })
+        ride.model.stopNavigation()
+        try await Task.sleep(for: .milliseconds(50))
+        let stops = await ride.sender.count("nav.stop")
+        XCTAssertEqual(stops, 0)
+    }
+
+    func testAnUnknownPageIsAskedAndGetsGuidanceWithItsFirstAnswer() async throws {
+        let ride = try makeRide(render: { _ in try await Task.sleep(for: .seconds(60)); throw CancellationError() })
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: nil, introduces: false)
+        await waitUntil { await ride.sender.bodies("nav.status").contains { $0["hello"] == .bool(true) } }
+        ride.move(0, speed: 5)
+        await waitUntil { ride.model.navigationDebugEntries.contains { $0.stage == "route.response" } }
+        try await Task.sleep(for: .milliseconds(30))
+        var updates = await ride.sender.updates
+        XCTAssertTrue(updates.isEmpty)
+        ride.introduce("p-1")
+        await waitUntil { await !ride.sender.updates.isEmpty }
+        updates = await ride.sender.updates
+        XCTAssertNotNil(updates.last?["hud"], "without waiting for another fix")
+    }
+
+    func testStoppingTellsTheBandOnceAndADisconnectDoesNot() async throws {
+        let ride = try makeRide()
+        await ride.start(page: "p-1")
+        ride.model.stopNavigation()
+        ride.model.stopNavigation()
+        await waitUntil { await ride.sender.count("nav.stop") == 1 }
+        ride.model.startNavigation()
+        await waitUntil { ride.manager.updating }
+        ride.model.consume(.disconnected)
+        try await Task.sleep(for: .milliseconds(50))
+        let stops = await ride.sender.count("nav.stop")
+        XCTAssertEqual(stops, 1)
+        XCTAssertNil(ride.model.bandPage, "another Band may answer next time")
+    }
+
+    func testANavigationThatFailsAlsoLetsTheBandRest() async throws {
+        let ride = try makeRide(routeTransport: FailingAutomaticRouteTransport())
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { !ride.model.isNavigationRunning }
+        await waitUntil { await ride.sender.count("nav.stop") == 1 }
+    }
+
+    func testStoppingInTheMiddleOfAMapStillGivesTheNextNavigationItsMap() async throws {
+        let ride = try makeRide(session: WindowedRouteCardSession(deferResults: true))
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { await ride.sender.renderer.pendingResult != nil }
+        ride.model.stopNavigation()
+        await ride.sender.renderer.wakeForReset()
+        ride.model.startNavigation()
+        ride.move(0.0001, speed: 5)
+        await waitUntil({ ride.model.routePreviewPNG != nil }, timeout: .seconds(4))
+        let resets = await ride.sender.renderer.resetCount
+        XCTAssertEqual(resets, 1)
+    }
+
+    func testAPageThatStartedAgainGetsAFreshMapAtOnce() async throws {
+        let ride = try makeRide()
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { await ride.sender.count("render.prepare") == 1 && ride.model.routePreviewPNG != nil }
+        let firstScene = await ride.sender.updates.last?["scene"]
+        ride.introduce("p-1")
+        ride.introduce("p-1", hidden: true)
+        ride.introduce("p-1")
+        try await Task.sleep(for: .milliseconds(1_200))
+        var maps = await ride.sender.count("render.prepare")
+        XCTAssertEqual(maps, 1, "the same page still has its map")
+        ride.introduce("p-2")
+        await waitUntil({ await ride.sender.count("render.prepare") == 2 }, timeout: .seconds(3))
+        await waitUntil { ride.model.navigationDebugEntries.filter { $0.stage == "band.displayed" }.count == 2 }
+        await waitUntil { await ride.sender.updates.last?["scene"] != firstScene }
+        maps = await ride.sender.count("render.prepare")
+        XCTAssertEqual(maps, 2)
+    }
+
+    func testAPageThatStartedAgainDuringATransferDoesNotWaitForTheLostAnswer() async throws {
+        let ride = try makeRide(session: WindowedRouteCardSession(deferResults: true))
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { await ride.sender.renderer.pendingResult != nil }
+        await ride.sender.renderer.wakeForReset()
+        ride.introduce("p-2")
+        await waitUntil({ ride.model.routePreviewPNG != nil }, timeout: .seconds(3))
+        let resets = await ride.sender.renderer.resetCount
+        XCTAssertEqual(resets, 0, "a new page has nothing to reset")
+    }
+
+    func testAnOlderPageThatStartsAgainAlsoGetsAFreshMap() async throws {
+        var now = 1_000.0
+        let ride = try makeRide(uptime: { now })
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: nil)
+        ride.move(0, speed: 5)
+        await waitUntil { ride.model.routePreviewPNG != nil }
+        now += 10
+        ride.model.consume(.connected)
+        try await Task.sleep(for: .milliseconds(1_200))
+        var maps = await ride.sender.count("render.prepare")
+        XCTAssertEqual(maps, 1, "a page may ask for its status more than once")
+        now += 60
+        ride.model.consume(.connected)
+        await waitUntil({ await ride.sender.count("render.prepare") == 2 }, timeout: .seconds(3))
+        maps = await ride.sender.count("render.prepare")
+        XCTAssertEqual(maps, 2)
+    }
+
+    func testTheTextViewSendsNoMapAndTheMapReturnsWithTheSetting() async throws {
+        let ride = try makeRide()
+        defer { ride.model.stopNavigation() }
+        ride.model.bandDisplay.view = .text
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { await !ride.sender.updates.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        var maps = await ride.sender.count("render.prepare")
+        XCTAssertEqual(maps, 0)
+        let view = await object(ride.sender.updates.last?["hud"])?["view"]
+        XCTAssertEqual(view, .string("text"))
+        ride.model.bandDisplay.view = .map
+        await waitUntil({ await ride.sender.count("render.prepare") == 1 }, timeout: .seconds(3))
+        maps = await ride.sender.count("render.prepare")
+        XCTAssertEqual(maps, 1)
+    }
+
+    func testTheMapColoursFollowTheSettingButNotOnAnOlderPage() async throws {
+        for (page, expected) in [("p-1", true), (nil, false)] as [(String?, Bool)] {
+            var requests: [VietmapSnapshotRequest] = []
+            let ride = try makeRide(render: { requests.append($0); throw VietmapStyleError.httpStatus(429) })
+            ride.model.bandDisplay.mapTheme = .light
+            await ride.start(page: page)
+            ride.move(0, speed: 5)
+            await waitUntil { !requests.isEmpty }
+            XCTAssertEqual(requests.first?.isLight, expected)
+            ride.model.stopNavigation()
+        }
+    }
+
+    func testSettingsAreSavedAndReachTheBandAtOnce() async throws {
+        let suite = "band-display-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let ride = try makeRide(defaults: defaults)
+        defer { ride.model.stopNavigation() }
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 5)
+        await waitUntil { await !ride.sender.updates.isEmpty }
+        ride.model.bandDisplay.speedLimit = 60
+        await waitUntil { await self.object(ride.sender.updates.last?["hud"])?["limit"] == .number(60) }
+        let next = makeModel(central: PickerCentral(), authMode: .missing, defaults: defaults)
+        XCTAssertEqual(next.bandDisplay.speedLimit, 60)
+        XCTAssertEqual(next.bandDisplay, ride.model.bandDisplay)
+    }
+
+    func testGuidanceIsRepeatedWhileTheGPSIsSilent() async throws {
+        var now = 1_000.0
+        let ride = try makeRide(uptime: { now }, heartbeat: .milliseconds(10))
+        defer { ride.model.stopNavigation() }
+        ride.model.bandDisplay.view = .text
+        await ride.start(page: "p-1")
+        ride.move(0, speed: 16)
+        await waitUntil { await !ride.sender.updates.isEmpty }
+        try await Task.sleep(for: .milliseconds(60))
+        let count = await ride.sender.updates.count
+        XCTAssertEqual(count, 1)
+        now += 6
+        await waitUntil { await ride.sender.updates.count == 2 }
+        let hud = await object(ride.sender.updates.last?["hud"])
+        XCTAssertEqual(hud?["speed"], .number(-1), "the last speed is too old to be shown")
+        XCTAssertNil(hud?["over"])
+        now += 6
+        await waitUntil { await ride.sender.updates.last?["status"] == .string("gpsLow") }
+    }
+
+    func testTheBandAppIsOpenedAgainWhenTheBandLeftItButNotAgainstTheRider() async throws {
+        var now = 1_000.0
+        let manager = TestLocationManager(), sender = RideSender()
+        let location = ForegroundLocationClient(manager: manager, makeBackgroundActivity: { nil }, servicesEnabled: { true })
+        let (model, transport) = try makeLaunchableModel(installed: [band9Identity], location: location,
+            navigationConfigured: true, sender: sender, routeTransport: ReplayRouteTransport(),
+            uptime: { now }, heartbeat: .milliseconds(10))
+        defer { model.stopNavigation(); Task { await model.disconnect() } }
+        model.destinationLatitudeInput = "0.002"; model.destinationLongitudeInput = "0.001"
+        await model.connect(to: candidate)
+        await waitUntil { model.rpkState == .ready }
+        func hello(_ hidden: Bool) { model.consume(.received(RideSender.hello("p-1", hidden: hidden))) }
+        hello(false)
+        model.startNavigation()
+        await waitUntil { manager.updating }
+        hello(true)
+        now += 7
+        try await Task.sleep(for: .milliseconds(60))
+        var launches = await transport.launchCommands.count
+        XCTAssertEqual(launches, 1, "the rider may only be reading a message")
+        now += 2
+        await waitUntil { await transport.launchCommands.count == 2 }
+        XCTAssertNil(model.errorMessage)
+        now += 2
+        hello(false)
+        now += 20
+        hello(true)
+        now += 100
+        try await Task.sleep(for: .milliseconds(60))
+        launches = await transport.launchCommands.count
+        XCTAssertEqual(launches, 2, "leaving again right away is the rider's wish")
+        await model.disconnect()
+    }
+
+    func testTheBandAppStaysClosedWhenTheOwnerWantsItSo() async throws {
+        for change in [\BandDisplaySettings.reopensApplication, \.keepsScreenOn] as [WritableKeyPath<BandDisplaySettings, Bool>] {
+            var now = 1_000.0
+            let manager = TestLocationManager()
+            let location = ForegroundLocationClient(manager: manager, makeBackgroundActivity: { nil }, servicesEnabled: { true })
+            let (model, transport) = try makeLaunchableModel(installed: [band9Identity], location: location,
+                navigationConfigured: true, sender: RideSender(), uptime: { now }, heartbeat: .milliseconds(10))
+            model.destinationLatitudeInput = "0.002"; model.destinationLongitudeInput = "0.001"
+            model.bandDisplay[keyPath: change] = false
+            await model.connect(to: candidate)
+            await waitUntil { model.rpkState == .ready }
+            model.startNavigation()
+            model.consume(.received(RideSender.hello("p-1", hidden: true)))
+            now += 100
+            try await Task.sleep(for: .milliseconds(60))
+            let launches = await transport.launchCommands.count
+            XCTAssertEqual(launches, 1)
+            model.stopNavigation()
+            await model.disconnect()
+        }
+    }
+
+    func testTheOwnerCanTryTheVibrationWithoutNavigation() async throws {
+        let ride = try makeRide()
+        ride.model.consume(.connected)
+        await ride.model.testBandVibration()
+        var tests = await ride.sender.bodies("nav.status")
+        XCTAssertTrue(tests.isEmpty, "an older page cannot vibrate")
+        XCTAssertNotNil(ride.model.vibrationTestMessage)
+        ride.introduce("p-1")
+        await ride.model.testBandVibration()
+        tests = await ride.sender.bodies("nav.status")
+        XCTAssertEqual(object(tests.first?["buzz"])?["pattern"], .string("lll"))
+        XCTAssertEqual(ride.model.vibrationTestMessage, "Đã gửi, vòng phải rung ba nhịp.")
+    }
+
+    private func object(_ value: JSONValue?) -> [String: JSONValue]? {
+        if case let .object(value)? = value { return value }
+        return nil
+    }
+
+    private struct Ride {
+        let model: AppModel
+        let manager: TestLocationManager
+        let location: ForegroundLocationClient
+        let sender: RideSender
+
+        @MainActor func start(page: String?, introduces: Bool = true) async {
+            await sender.setReceiver { [weak model] envelope in model?.consume(.received(envelope)) }
+            model.destinationLatitudeInput = "0.002"; model.destinationLongitudeInput = "0.001"
+            model.consume(.connected)
+            if introduces { introduce(page) }
+            model.startNavigation()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !manager.updating, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(manager.updating)
+        }
+
+        @MainActor func introduce(_ page: String?, hidden: Bool = false) {
+            model.consume(.received(RideSender.hello(page, hidden: hidden)))
+        }
+
+        @MainActor func move(_ latitude: Double, speed: Double) {
+            location.locationManager(manager, didUpdateLocations: [CLLocation(coordinate: .init(latitude: latitude, longitude: 0),
+                altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: 0, speed: speed, timestamp: Date())])
+        }
+    }
+
+    private func makeRide(
+        session: WindowedRouteCardSession = WindowedRouteCardSession(),
+        routeTransport: any MapHTTPTransport = ReplayRouteTransport(),
+        defaults: UserDefaults? = nil,
+        uptime: @escaping @MainActor () -> Double = { ProcessInfo.processInfo.systemUptime },
+        heartbeat: Duration = .seconds(1),
+        render: (@MainActor (VietmapSnapshotRequest) async throws -> VietmapSnapshotOutput)? = nil
+    ) throws -> Ride {
+        let manager = TestLocationManager(), sender = RideSender(renderer: session)
+        let location = ForegroundLocationClient(manager: manager, makeBackgroundActivity: { nil }, servicesEnabled: { true })
+        let ownDefaults = try defaults ?? XCTUnwrap(UserDefaults(suiteName: "ride-" + UUID().uuidString))
+        let model = makeModel(central: PickerCentral(), authMode: .missing, location: location, navigationConfigured: true,
+            routeTransport: routeTransport, defaults: ownDefaults, sender: sender, render: render ?? { request in
+                let context = CGContext(data: nil, width: 384, height: 980, bitsPerComponent: 8,
+                    bytesPerRow: 384 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                let configuration = try VietmapSnapshotConfiguration.make(request)
+                return VietmapSnapshotOutput(image: context.makeImage()!, retainedFillLayers: 0, retainedLineLayers: 0,
+                    retainedSymbolLayers: 0, zoom: configuration.zoom, styleLoadMilliseconds: 0, snapshotMilliseconds: 0,
+                    cacheState: "fixture", configuration: configuration)
+            }, uptime: uptime, heartbeat: heartbeat)
+        return Ride(model: model, manager: manager, location: location, sender: sender)
     }
 
     private func finishAndAwait(
@@ -1800,6 +2165,7 @@ private actor BlockedMeasurementProbeSender: RouteCardSessionSending {
     private(set) var count = 0
     private var pending: [CheckedContinuation<String, Never>] = []
     func sendAwaitingAcknowledgement(topic: String, body: [String: JSONValue]) async throws -> String {
+        guard topic == "diagnostics.get" else { return "ack" }
         count += 1
         return await withCheckedContinuation { pending.append($0) }
     }
@@ -1838,6 +2204,30 @@ private actor MeasurementProbeSender: RouteCardSessionSending {
             return "nav-ack"
         }
         return try await renderer.sendAwaitingAcknowledgement(topic: topic, body: body)
+    }
+}
+
+/// Records what the Band would get; pictures go to the scripted page.
+private actor RideSender: RouteCardSessionSending {
+    let renderer: WindowedRouteCardSession
+    private var messages: [(topic: String, body: [String: JSONValue])] = []
+    var updates: [[String: JSONValue]] { bodies("nav.update") }
+
+    init(renderer: WindowedRouteCardSession = WindowedRouteCardSession()) { self.renderer = renderer }
+    func setReceiver(_ receiver: @escaping @MainActor @Sendable (ApplicationEnvelope) -> Void) async { await renderer.setReceiver(receiver) }
+    func bodies(_ topic: String) -> [[String: JSONValue]] { messages.filter { $0.topic == topic }.map(\.body) }
+    func count(_ topic: String) -> Int { bodies(topic).count }
+
+    func sendAwaitingAcknowledgement(topic: String, body: [String: JSONValue]) async throws -> String {
+        messages.append((topic, body))
+        return try await renderer.sendAwaitingAcknowledgement(topic: topic, body: body)
+    }
+
+    nonisolated static func hello(_ page: String?, hidden: Bool = false) -> ApplicationEnvelope {
+        var body: [String: JSONValue] = [:]
+        if let page { body = ["hud": .number(1), "build": .number(47), "page": .string(page)] }
+        if hidden { body["hidden"] = .bool(true) }
+        return .message(id: "hello-" + UUID().uuidString.prefix(8), source: .band, topic: "system.hello", body: body)
     }
 }
 

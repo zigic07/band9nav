@@ -27,4 +27,4 @@ Contract:
 
 `system.echo` is the only registered sample topic.
 
-On the Band 9 fork the page sends `system.hello` with an empty body every two seconds while it waits for the phone. The ACK is the answer; the phone does nothing else with it ([ADR 0026](../adr/0026-band-page-recognises-the-phone.md)).
+On the Band 9 fork the page sends `system.hello` every two seconds while it waits for the phone. The ACK is the answer ([ADR 0026](../adr/0026-band-page-recognises-the-phone.md)). From RPK versionCode 47 on, its body describes the page ([Band display v1](band-display-v1.md)).

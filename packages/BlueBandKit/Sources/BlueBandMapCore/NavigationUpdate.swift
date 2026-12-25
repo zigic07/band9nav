@@ -25,6 +25,8 @@ public struct NavigationUpdate: Equatable, Sendable {
     public let destinationMode: DestinationPresentationMode
     public let destinationX: Int
     public let destinationY: Int
+    /// Only for a Band app that announced the new layout (`system.hello` with `hud`).
+    public let hud: BandHUD?
 
     public init(
         scene: String,
@@ -40,7 +42,8 @@ public struct NavigationUpdate: Equatable, Sendable {
         destinationX: Int = 0,
         destinationY: Int = 0,
         roundaboutExit: Int? = nil,
-        roundaboutDirection: NavigationManeuver? = nil
+        roundaboutDirection: NavigationManeuver? = nil,
+        hud: BandHUD? = nil
     ) throws {
         guard RenderProtocol.isValidIdentifier(scene) else { throw Error.invalidScene }
         guard seq >= 0 else { throw Error.invalidSequence }
@@ -80,6 +83,7 @@ public struct NavigationUpdate: Equatable, Sendable {
         self.destinationMode = destinationMode
         self.destinationX = destinationX
         self.destinationY = destinationY
+        self.hud = hud
     }
 
     public func jsonBody() -> [String: JSONValue] {
@@ -94,6 +98,7 @@ public struct NavigationUpdate: Equatable, Sendable {
         ]
         if let roundaboutExit { body["roundaboutExit"] = .number(Double(roundaboutExit)) }
         if let roundaboutDirection { body["roundaboutDirection"] = .string(roundaboutDirection.rawValue) }
+        if let hud { body["hud"] = .object(hud.jsonBody()) }
         return body
     }
 }

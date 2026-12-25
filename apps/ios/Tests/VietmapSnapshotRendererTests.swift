@@ -401,6 +401,53 @@ final class VietmapSnapshotRendererTests: XCTestCase {
         XCTAssertEqual(VietmapDarkStyle.colorHex(id: "road_primary_label", type: "symbol"), "#f4f3e5")
     }
 
+    func testTheLightMapKeepsRoadsRouteAndLabelsApartFromTheGround() {
+        func light(_ id: String, _ type: String) -> String { VietmapLightStyle.colorHex(id: id, type: type) }
+        XCTAssertEqual(light("background", "background"), "#f3f1ec")
+        XCTAssertEqual(light("road_minor", "line"), "#ffffff")
+        XCTAssertEqual(light("road_minor_casing", "line"), "#cfccc4", "white roads need an edge on light ground")
+        XCTAssertEqual(light("road_primary", "line"), "#ffe08a")
+        XCTAssertEqual(light("road_major_rail", "line"), "#cfccc4", "a white railway would vanish")
+        XCTAssertEqual(light("water", "fill"), "#a9d3e8")
+        XCTAssertEqual(light("road_primary_label", "symbol"), "#3a3f45")
+        XCTAssertEqual(VietmapRouteOverlay.colorHex(of: .active, isLight: true), "#1f74ee")
+        XCTAssertEqual(VietmapRouteOverlay.colorHex(of: .active, isLight: false), "#168cff")
+        // One picture holds sixteen colours, so each that is drawn must be among them.
+        let drawn = ["background", "water", "landcover_park", "landuse_residential", "building", "landuse_school"].map { light($0, "fill") } +
+            [light("background", "background"), light("road_minor", "line"), light("road_minor_casing", "line"),
+             light("road_primary", "line"), light("label", "symbol")] +
+            [VietmapRouteOverlay.Kind.subdued, .traveled, .context, .activeCasing, .active].map { VietmapRouteOverlay.colorHex(of: $0, isLight: true) }
+        let palette = SnapshotPNGEncoder.lightPalette.map { String(format: "#%02x%02x%02x", $0.0, $0.1, $0.2) }
+        XCTAssertEqual(palette.count, 16)
+        XCTAssertEqual(drawn.filter { !palette.contains($0) }, [])
+    }
+
+    func testCellsAreDrawnAgainWhenTheMapTurnsLight() async throws {
+        let origin = GeoPoint(latitude: 10, longitude: 106), forward = GeoPoint(latitude: 10.001, longitude: 106)
+        let route = RoutePlan(points: [origin, forward], instructions: [], distanceMeters: 111)
+        let renderer = VietmapCPURenderer(transport: CPUMapTestTransport())
+        var request = VietmapSnapshotRequest(route: route, matchedPosition: origin,
+            overlayGeometry: .init(subdued: [], traveled: [], active: route.points, context: []),
+            headingDegrees: 0, nextManeuver: forward, tileMapKey: "fixture-key", profile: .colors16Labels)
+        let plane = try VietmapSnapshotConfiguration.make(request)
+        let cell = try XCTUnwrap(CorridorViewport(x: 0, y: 0).visibleCells.first { $0.key == "0:2" })
+        func corner() async throws -> [UInt8] {
+            let data = try await renderer.renderCell(request, plane: plane, cell: cell)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: -127, width: 128, height: 128))
+            return Array(pixel.prefix(3))
+        }
+        let dark = try await corner()
+        request.isLight = true
+        let light = try await corner()
+        XCTAssertEqual(dark, [5, 14, 22])
+        XCTAssertEqual(light, [243, 241, 236])
+    }
+
     func testDegradedProfilesRemoveLowPriorityStyleLayers() {
         XCTAssertTrue(VietmapStyleLayerPolicy.keeps(id: "road_minor_label", type: "symbol", zoom: 16, profile: .colors16Labels))
         XCTAssertFalse(VietmapStyleLayerPolicy.keeps(id: "road_minor_label", type: "symbol", zoom: 15, profile: .colors16Labels))

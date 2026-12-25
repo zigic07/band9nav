@@ -154,6 +154,7 @@ final class RouteCardRenderCoordinator {
     var canRecoverWithoutReconnect: Bool { recoveryTarget != nil && !disconnectObserved }
 
     func prepareForRefresh() async -> Bool {
+        await endOfFinishedOperation()
         guard requiresReconnect else { return true }
         guard let target = recoveryTarget, !disconnectObserved,
               operationToken == nil, resetTarget == nil else { return false }
@@ -202,6 +203,7 @@ final class RouteCardRenderCoordinator {
         preview: RenderNavigationPreview? = nil
     ) async {
         let mode = RouteCardMode.routeCard
+        await endOfFinishedOperation()
         guard operationToken == nil else { return }
         guard await prepareForRefresh() else {
             state = .failed(mode: mode, code: "TRANSFER_RECONNECT_REQUIRED")
@@ -245,6 +247,7 @@ final class RouteCardRenderCoordinator {
                 sceneID: sceneID,
                 preview: preview
             )
+            self.release(token)
         }
         operationTask = task
         await withTaskCancellationHandler {
@@ -252,12 +255,19 @@ final class RouteCardRenderCoordinator {
         } onCancel: {
             task.cancel()
         }
-        if operationToken == token {
-            operationTask = nil
-            operationToken = nil
-            pending = nil
-            runContext = nil
-        }
+    }
+
+    private func release(_ token: UUID) {
+        guard operationToken == token else { return }
+        operationTask = nil
+        operationToken = nil
+        pending = nil
+        runContext = nil
+    }
+
+    /// A cancelled operation owns the link until its last message has returned.
+    private func endOfFinishedOperation() async {
+        if runContext == nil { await operationTask?.value }
     }
 
     func consume(_ envelope: ApplicationEnvelope) {
@@ -306,6 +316,13 @@ final class RouteCardRenderCoordinator {
     func reconnected() {
         guard disconnectObserved else { return }
         disconnectObserved = false
+        requiresReconnect = false
+    }
+
+    /// The page on the Band started again: it has no picture and nothing to reset.
+    func pageRestarted() {
+        if operationToken != nil { finish(code: "TRANSFER_PAGE_RESTARTED", requiresReconnect: false) }
+        recoveryTarget = nil
         requiresReconnect = false
     }
 
@@ -667,7 +684,7 @@ final class RouteCardRenderCoordinator {
 
     private func finish(code: String, requiresReconnect: Bool) {
         guard let token = operationToken, runContext != nil else { return }
-        if requiresReconnect && ["TRANSFER_TIMEOUT", "ASSET_READY_TIMEOUT", "ASSET_RESULT_TIMEOUT"].contains(code) {
+        if requiresReconnect && ["TRANSFER_TIMEOUT", "ASSET_READY_TIMEOUT", "ASSET_RESULT_TIMEOUT", "TRANSFER_CANCELLED"].contains(code) {
             recoveryTarget = runContext?.identity
         }
         if requiresReconnect { self.requiresReconnect = true }

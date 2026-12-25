@@ -49,6 +49,19 @@ final class VietmapRouteTests: XCTestCase {
         }
     }
 
+    func testTheTravelTimeIsReadWhenItIsPlausible() throws {
+        func duration(_ time: String, distance: Int = 1_000) throws -> Double? {
+            let body = #"{"code":"OK","paths":[{"distance":\#(distance)\#(time),"points_encoded":true,"points":"??kGrAcKzB","instructions":[]}]}"#
+            return try VietmapRouteClient.parse(Data(body.utf8)).durationSeconds
+        }
+        XCTAssertEqual(try duration(#","time":120000"#), 120, "the provider counts in milliseconds")
+        for time in ["", #","time":null"#, #","time":"soon""#, #","time":0"#, #","time":-5"#] {
+            XCTAssertNil(try duration(time), "a route without a usable time is still a route: \(time)")
+        }
+        XCTAssertNil(try duration(#","time":120"#), "a kilometre in 0.12 s: another unit than expected")
+        XCTAssertNil(try duration(#","time":7200000"#), "a kilometre in two hours")
+    }
+
     private func circularRoute(sweep: Int, rotation: Double) -> RoutePlan {
         // Independent circle fixture: approach north; CCW circulation; radial outlet.
         // All cases deliberately carry exit=2 and local exit sign=2.

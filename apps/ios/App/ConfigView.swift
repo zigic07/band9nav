@@ -10,6 +10,7 @@ struct ConfigView: View {
     var body: some View {
         NavigationStack {
             Form {
+                BandDisplaySettingsView(model: model)
                 authKeySection
                 tileMapKeySection
                 serviceKeySection

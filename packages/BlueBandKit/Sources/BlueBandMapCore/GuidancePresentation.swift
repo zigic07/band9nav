@@ -64,17 +64,9 @@ public enum GuidancePresentationPolicy {
     }
 
     private static func distanceSelection(route: RoutePlan, progress: RouteProgress) -> GuidanceSelection? {
-        let geometryTotal = zip(route.points, route.points.dropFirst()).reduce(0.0) { $0 + meters($1.0, $1.1) }
         let instructionTotal = route.instructions.reduce(0.0) { $0 + $1.distanceMeters }
-        guard geometryTotal > 0, instructionTotal > 0 else { return nil }
-
-        let segment = min(progress.matchedSegmentIndex, route.points.count - 2)
-        var geometryTraveled = 0.0
-        if segment > 0 {
-            for index in 0..<segment { geometryTraveled += meters(route.points[index], route.points[index + 1]) }
-        }
-        geometryTraveled += meters(route.points[segment], route.points[segment + 1]) * min(1, max(0, progress.matchedFraction))
-        let instructionTraveled = min(instructionTotal, geometryTraveled / geometryTotal * instructionTotal)
+        guard let share = traveledShare(route: route, progress: progress), instructionTotal > 0 else { return nil }
+        let instructionTraveled = min(instructionTotal, share * instructionTotal)
 
         var boundary = 0.0
         var currentIndex = route.instructions.count - 1
@@ -94,6 +86,25 @@ public enum GuidancePresentationPolicy {
             maneuverPointIndex: min(route.instructions[currentIndex].interval.upperBound, route.points.count - 1),
             distanceMeters: remaining
         )
+    }
+
+    /// What is left of the route in the provider's own distance and time.
+    public static func remaining(route: RoutePlan, progress: RouteProgress) -> (meters: Double, seconds: Double?) {
+        let share = max(0, 1 - (traveledShare(route: route, progress: progress) ?? 0))
+        return (route.distanceMeters * share, route.durationSeconds.map { $0 * share })
+    }
+
+    private static func traveledShare(route: RoutePlan, progress: RouteProgress) -> Double? {
+        guard route.points.count >= 2 else { return nil }
+        let total = zip(route.points, route.points.dropFirst()).reduce(0.0) { $0 + meters($1.0, $1.1) }
+        guard total > 0 else { return nil }
+        let segment = min(progress.matchedSegmentIndex, route.points.count - 2)
+        var traveled = 0.0
+        if segment > 0 {
+            for index in 0..<segment { traveled += meters(route.points[index], route.points[index + 1]) }
+        }
+        traveled += meters(route.points[segment], route.points[segment + 1]) * min(1, max(0, progress.matchedFraction))
+        return traveled / total
     }
 
     public static func routeBearing(route: RoutePlan, progress: RouteProgress) -> Double {
@@ -149,7 +160,7 @@ public enum GuidancePresentationPolicy {
         return degrees < 0 ? degrees + 360 : degrees
     }
 
-    private static func meters(_ a: GeoPoint, _ b: GeoPoint) -> Double {
+    static func meters(_ a: GeoPoint, _ b: GeoPoint) -> Double {
         let latitude = (a.latitude + b.latitude) / 2 * .pi / 180
         return hypot((b.longitude - a.longitude) * 111_320 * cos(latitude), (b.latitude - a.latitude) * 111_132)
     }

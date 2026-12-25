@@ -65,12 +65,15 @@ public struct RoutePlan: Equatable, Sendable {
     public let instructions: [RouteInstruction]
     public let distanceMeters: Double
     public let alternativePathCount: Int
+    /// The provider's travel time, nil when it gave none that makes sense.
+    public let durationSeconds: Double?
 
     public init(
         points: [GeoPoint],
         instructions: [RouteInstruction],
         distanceMeters: Double,
-        alternativePathCount: Int = 1
+        alternativePathCount: Int = 1,
+        durationSeconds: Double? = nil
     ) {
         self.points = points
         self.instructions = instructions.map { instruction in
@@ -82,6 +85,7 @@ public struct RoutePlan: Equatable, Sendable {
         }
         self.distanceMeters = distanceMeters
         self.alternativePathCount = alternativePathCount
+        self.durationSeconds = durationSeconds
     }
 }
 
@@ -175,6 +179,11 @@ public struct VietmapRouteClient: Sendable {
     }
 
     public static func parse(_ data: Data) throws -> RoutePlan {
+        // An extra for the display: whatever stands here must not cost the route.
+        struct Milliseconds: Decodable {
+            let value: Double?
+            init(from decoder: any Decoder) throws { value = try? decoder.singleValueContainer().decode(Double.self) }
+        }
         struct Response: Decodable {
             struct Path: Decodable {
                 struct Instruction: Decodable {
@@ -190,11 +199,12 @@ public struct VietmapRouteClient: Sendable {
                     }
                 }
                 let distance: Double
+                let time: Milliseconds?
                 let pointsEncoded: Bool
                 let points: String
                 let instructions: [Instruction]
                 enum CodingKeys: String, CodingKey {
-                    case distance, points, instructions
+                    case distance, time, points, instructions
                     case pointsEncoded = "points_encoded"
                 }
             }
@@ -226,13 +236,20 @@ public struct VietmapRouteClient: Sendable {
                 points: points,
                 instructions: instructions,
                 distanceMeters: path.distance,
-                alternativePathCount: paths.count
+                alternativePathCount: paths.count,
+                durationSeconds: Self.plausibleSeconds(milliseconds: path.time?.value, distance: path.distance)
             )
         }
         guard let route = validRoutes.min(by: { $0.distanceMeters < $1.distanceMeters }) else {
             throw Error.invalidResponse
         }
         return route
+    }
+
+    private static func plausibleSeconds(milliseconds: Double?, distance: Double) -> Double? {
+        guard let milliseconds, milliseconds.isFinite, milliseconds > 0 else { return nil }
+        let seconds = milliseconds / 1_000
+        return (5...130).contains(distance / seconds * 3.6) ? seconds : nil
     }
 
     private static func decimal(_ value: Double) -> String {

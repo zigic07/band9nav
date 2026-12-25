@@ -23,13 +23,14 @@ enum SnapshotImageEncoder {
 
     static func encode(
         _ image: CGImage,
-        jpegQualities: [Int] = defaultJPEGQualities
+        jpegQualities: [Int] = defaultJPEGQualities,
+        isLight: Bool = false
     ) throws -> SnapshotImageOutput {
         let started = nowMilliseconds()
         let downsampled = try downsample(image)
         // Compare the existing full-resolution palette path before committing
         // to JPEG. Fewer bytes mean fewer ACK round trips; never block pixels here.
-        let compact = try? SnapshotPNGEncoder.encode(downsampled, profiles: [.colors16Labels], blockSizes: [1])
+        let compact = try? SnapshotPNGEncoder.encode(downsampled, profiles: [.colors16Labels], blockSizes: [1], isLight: isLight)
         var jpegCandidate: (data: Data, quality: Int)?
         var rejectedBytes = 0
         for quality in jpegQualities where (1...100).contains(quality) {
@@ -49,7 +50,8 @@ enum SnapshotImageEncoder {
             let png = try compact ?? SnapshotPNGEncoder.encode(
                 downsampled,
                 profiles: [.colors16Labels],
-                blockSizes: [1, 2, 4, 8]
+                blockSizes: [1, 2, 4, 8],
+                isLight: isLight
             )
             return SnapshotImageOutput(
                 data: png.data,

@@ -9,7 +9,9 @@
   "deviceTypeList": ["watch"],
   "features": [
     { "name": "system.interconnect" },
-    { "name": "system.file" }
+    { "name": "system.file" },
+    { "name": "system.brightness" },
+    { "name": "system.vibrator" }
   ],
   "config": { "logLevel": "off", "designWidth": 192 },
   "router": {

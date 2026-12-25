@@ -3,99 +3,12 @@ import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import corridorMap from "./helpers/corridor.mjs"
+import {
+  ASSET, BYTES, DIGEST, RUN, SCENE, begin, envelope, harness, loadPage, memoryFile, navigation, prepare, preview
+} from "./helpers/page.mjs"
 
-const RUN = "run-0123456789abcdef"
-const SCENE = "scene-0123456789"
-const BYTES = Uint8Array.from([0, 1, 2, 3])
-const DIGEST = createHash("sha256").update(BYTES).digest("hex")
-const ASSET = `nav-${DIGEST.slice(0, 16)}`
 // Generated 128x128 grayscale gradient, independent of the app renderer/encoder.
 const CELL_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAAAAADmVT4XAAACI0lEQVR4nMXNA5IYAAAAsa1t27Zt27Zt82rbtm3btm3bnj5j84FAoMBBggYLHiJkqNBhwoYLHyFipMhRokaLHiNmrNhx4saLnyBhosRJkiZLniJlqtRp0qZLnyFjpsxZsmbLniNnrtx58ubLX6BgocJFihYrXqJkqdJlypYrX6FipcpVqlarXqNmrdp16tar36Bho8ZNmjZr3qJlq9Zt2rZr36Fjp85dunbr3qNnr959+vbrH2D/A5D/gcj/IOR/MPI/BPkfivwPQ/6HI/8jkP+RyP8o5H808j8G+R+L/I9D/scj/xOQ/4nI/yTkfzLyPwX5n4r8T0P+pyP/M5D/mcj/LOR/NvI/B/mfi/zPQ/7nI/8LkP+FyP8i5H8x8r8E+V+K/C9D/pcj/yuQ/5XI/yrkfzXyvwb5X4v8r0P+1yP/G5D/jcj/JuR/M/K/BfnfivxvQ/63I/87kP+dyP8u5H838r8H+d+L/O9D/vcj/weQ/4PI/yHk/zDyfwT5P4r8H0P+jyP/J5D/k8j/KeT/NPJ/Bvk/i/yfQ/7PI/8XkP+LyP8l5P8y8n8F+b+K/F9D/q8j/zeQ/5vI/y3k/zbyfwf5v4v830P+7yP/D5D/h8j/I+T/MfL/BPl/ivw/Q/6fI/8vkP+XyP8r5P818v8G+X+L/L9D/t8j/x+Q/4/I/yfk/zPy/wX5/4r8f0P+vyP/P5D/n8j/L+T/N/L/B/n/i/z/+w96ocHS/e4O/QAAAABJRU5ErkJggg==", "base64")
-
-async function loadPage(connection, file = memoryFile(), clock = Date) {
-  const ux = await readFile(new URL("../src/pages/index/index.ux", import.meta.url), "utf8")
-  const script = ux.match(/<script>([\s\S]*?)<\/script>/)[1]
-    .replace(/import interconnect from ["']@system\.interconnect["']/, "")
-    .replace(/import file from ["']@system\.file["']/, "")
-    .replace("export default", "return")
-  const component = new Function("interconnect", "file", "Date", script)(
-    { instance: typeof connection === "function" ? connection : () => connection }, file, clock
-  )
-  const page = structuredClone(component.private)
-  for (const [name, value] of Object.entries(component)) if (name !== "private") page[name] = value
-  page.$nextTick = callback => callback()
-  page.onReady()
-  return page
-}
-
-function envelope(id, topic, body) {
-  return { v: 1, id, src: "ios", type: "message", topic, body }
-}
-
-function prepare(overrides = {}) {
-  return {
-    runId: RUN, sceneId: SCENE, renderer: "raster", format: "image/png",
-    formatVersion: 1, width: 192, height: 490, bytes: BYTES.length,
-    sha256: DIGEST, primitives: 0, ...overrides
-  }
-}
-
-function preview(overrides = {}) {
-  return {
-    maneuver: "right", distanceM: 88, street: "Chu Huy Man",
-    x: 96, y: 353, heading: 2,
-    destinationMode: "visible", destinationX: 96, destinationY: 120,
-    ...overrides
-  }
-}
-
-function begin(overrides = {}) {
-  return {
-    asset: ASSET, run: RUN, scene: SCENE, renderer: "raster", format: "image/png",
-    mime: "image/png", formatVersion: 1, width: 192, height: 490,
-    bytes: BYTES.length, sha256: DIGEST, primitives: 0, ...overrides
-  }
-}
-
-function navigation(overrides = {}) {
-  return {
-    scene: SCENE, seq: 1, x: 96, y: 320, heading: 0,
-    maneuver: "straight", distanceM: 100, street: "Road", status: "navigating",
-    destinationMode: "hidden", destinationX: 0, destinationY: 0,
-    ...overrides
-  }
-}
-
-function memoryFile() {
-  const storage = new Map()
-  const writes = []
-  const deletes = []
-  return {
-    storage, writes, deletes,
-    list({ uri, success }) { success({ fileList: [...storage.keys()].filter(key => key.startsWith(uri)).map(uri => ({ uri })) }) },
-    access({ uri, success, fail }) { storage.has(uri) ? success() : fail() },
-    delete({ uri, success }) { deletes.push(uri); storage.delete(uri); success() },
-    writeArrayBuffer({ uri, buffer, position, success }) {
-      writes.push({ uri, position, bytes: buffer.length })
-      const existing = storage.get(uri) || new Uint8Array(0)
-      const output = new Uint8Array(Math.max(existing.length, position + buffer.length))
-      output.set(existing)
-      output.set(buffer, position)
-      storage.set(uri, output)
-      success()
-    }
-  }
-}
-
-async function harness() {
-  const sent = []
-  const file = memoryFile()
-  const connection = {
-    getReadyState({ success }) { success({ status: 1 }) },
-    send({ data, success }) { sent.push(data); if (success) success() }
-  }
-  return { page: await loadPage(connection, file), sent, file, connection }
-}
 
 test("native callback diagnostics count first owned completion without throttling sends", async () => {
   const pending = [], sent = []
@@ -106,6 +19,7 @@ test("native callback diagnostics count first owned completion without throttlin
   }
   const page = await loadPage(connection, memoryFile(), { now: () => now })
   try {
+    pending.shift() // the page has introduced itself
     page.sendACK("one"); page.sendACK("two")
     assert.equal(pending.length, 2, "passive measurement cannot serialize native sends")
     now += 20
@@ -151,7 +65,7 @@ test("transport reply matches an independent literal maximum-width vector", asyn
     page.transportPerf = { ...expected.body.transport }
     delete page.transportPerf.v; delete page.transportPerf.clockValid
     page.receiveMessage({ data: envelope("probe", "diagnostics.get", { request: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", transport: true }) })
-    assert.equal(JSON.stringify(sent[0]), literal)
+    assert.equal(JSON.stringify(sent.find(message => message.topic === "diagnostics.report")), literal)
   } finally { page.onDestroy() }
 })
 
@@ -162,6 +76,7 @@ test("uncompleted sends and stale lifecycle callbacks stay distinguishable", asy
     send(options) { sent.push(options.data); pending.push(options) } }
   const page = await loadPage(connection, memoryFile(), { now: () => now })
   try {
+    pending.shift() // the page has introduced itself
     page.sendACK("old")
     page.resetMapLifecycle()
     pending[0].success?.(); pending[0].fail({}, 1006)
@@ -531,6 +446,9 @@ test("restart scrubs only owned cell files before admitting a new stream", async
   } finally { page.onDestroy() }
 })
 
+// The page's steady timer (hud-page.test.mjs) is not part of its search for the phone.
+const BEAT = 1000
+
 test("waiting page probes immediately with one in flight and owns one retry timer", async () => {
   const timers = new Map()
   let nextTimer = 1
@@ -538,7 +456,7 @@ test("waiting page probes immediately with one in flight and owns one retry time
   const originalClearTimeout = globalThis.clearTimeout
   globalThis.setTimeout = (callback, delay) => {
     const id = nextTimer++
-    timers.set(id, { callback, delay })
+    if (delay !== BEAT) timers.set(id, { callback, delay })
     return id
   }
   globalThis.clearTimeout = id => timers.delete(id)
@@ -606,7 +524,10 @@ async function withTimers(body) {
   const originalSetTimeout = globalThis.setTimeout, originalClearTimeout = globalThis.clearTimeout
   const timers = new Map()
   let nextTimer = 1
-  globalThis.setTimeout = (callback, delay) => { timers.set(nextTimer, { callback, delay }); return nextTimer++ }
+  globalThis.setTimeout = (callback, delay) => {
+    if (delay !== BEAT) timers.set(nextTimer, { callback, delay })
+    return nextTimer++
+  }
   globalThis.clearTimeout = id => timers.delete(id)
   try {
     await body({
@@ -717,7 +638,8 @@ test("a page that hears nothing asks the phone, whose answer ends the waiting sc
     assert.equal(connection.sent.length, 2, name)
     for (const { id, ...question } of connection.sent) {
       assert.match(id, /^b-[0-9]+-[0-9]+$/)
-      assert.deepEqual(question, { v: 1, src: "band", type: "message", topic: "system.hello", body: {} }, name)
+      assert.deepEqual(question, { v: 1, src: "band", type: "message", topic: "system.hello",
+        body: { hud: 1, build: 40, page: page.pageID } }, name)
     }
     assert.notEqual(connection.sent[0].id, connection.sent[1].id)
     answer()
@@ -765,9 +687,9 @@ test("the waiting screen names every sign of the phone that arrived", async () =
     connection.onopen({ isReconnected: false })
     say(connection, "seen")
     connection.onclose({ data: "phone app uninstalled", code: 1001 })
-    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · đóng 1001`)
+    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · gửi ok · đóng 1001`)
     connection.onerror()
-    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · đóng 1001 · lỗi ?`)
+    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · gửi ok · đóng 1001 · lỗi ?`)
     timers.fire()
     assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · gửi ok · đóng 1001 · lỗi ?`)
     connection.send = ({ fail }) => fail({ data: "disconnect", code: 1006 })
@@ -1407,10 +1329,10 @@ test("nav.update covers live statuses and ignores stale scene or sequence", asyn
     destinationMode: "hidden", destinationX: 0, destinationY: 0
   }) }))
 
-  assert.equal(page.navStatus, "ARRIVED")
+  assert.equal(page.navStatus, "Đã đến nơi")
   assert.equal(page.navArrowPath, "/common/maneuver-arrive.png")
-  assert.equal(page.navMarkerPath, "/common/marker-cursor-v4.png")
-  assert.equal(page.navMarkerStyle, "left:81px;top:334px;")
+  assert.equal(page.navMarkerPath, "/common/marker-disc.png")
+  assert.equal(page.navMarkerStyle, "left:75px;top:332px;")
   assert.equal(page.navStatusVisible, true)
   page.receiveMessage({ data: envelope("nav-5", "nav.update", {
     ...navigation({ seq: 5, x: 104, y: 296, heading: 3, distanceM: 120, street: "Next Road" })
@@ -1429,7 +1351,8 @@ test("nav.update covers live statuses and ignores stale scene or sequence", asyn
 
 test("preview and live guidance share compact metre and kilometre labels", async () => {
   const { page } = await harness()
-  const cases = [[0, "0 m"], [999, "999 m"], [1000, "1 km"], [1354, "1.4 km"], [2000, "2 km"], [12345, "12.3 km"]]
+  const cases = [[0, "0 m"], [88, "88 m"], [104, "100 m"], [105, "110 m"], [994, "990 m"], [996, "1 km"], [1000, "1 km"],
+    [1354, "1,4 km"], [2000, "2 km"], [12345, "12,3 km"]]
   for (const [distanceM, label] of cases) {
     page.receiveMessage({ data: envelope(`prepare-${distanceM}`, "render.prepare", prepare({
       sceneId: `${SCENE}-${distanceM}`, preview: preview({ distanceM })
@@ -1444,8 +1367,8 @@ test("preview and live guidance share compact metre and kilometre labels", async
   cases.forEach(([distanceM, label], seq) => {
     page.receiveMessage({ data: envelope(`nav-distance-${seq}`, "nav.update", navigation({ seq, distanceM })) })
     assert.equal(page.navDistance, label)
-    assert.equal(page.navMarkerPath, "/common/marker-cursor-v4.png")
-    assert.equal(page.navMarkerStyle, "left:81px;top:334px;")
+    assert.equal(page.navMarkerPath, "/common/marker-disc.png")
+    assert.equal(page.navMarkerStyle, "left:75px;top:332px;")
   })
 })
 
@@ -1504,8 +1427,7 @@ test("render.prepare shows compact guidance before the map arrives", async () =>
   assert.equal(page.navArrowPath, "/common/maneuver-right.png")
   assert.equal(page.navDistance, "88 m")
   assert.equal(page.navStreet, "Chu Huy Man")
-  assert.equal(page.navStatus, "LOADING MAP")
-  assert.equal(page.navStatusVisible, true)
+  assert.equal(page.idle, false)
   assert.equal(page.navMarkerVisible, false)
   assert.equal(page.navDestinationVisible, false)
 })
@@ -1533,8 +1455,8 @@ test("first raster promotes its staged marker and destination atomically", async
   assert.equal(page.navDestinationVisible, false)
   page.mapComplete(page.pendingPublication.token)
   assert.equal(page.navMarkerVisible, true)
-  assert.equal(page.navMarkerPath, "/common/marker-cursor-v4.png")
-  assert.equal(page.navMarkerStyle, "left:81px;top:334px;")
+  assert.equal(page.navMarkerPath, "/common/marker-disc.png")
+  assert.equal(page.navMarkerStyle, "left:75px;top:332px;")
   assert.equal(page.navDestinationVisible, true)
   assert.equal(page.navDestinationPath, "/common/destination-pin.png")
   assert.equal(page.navDestinationStyle, "left:82px;top:103px;")
@@ -1543,9 +1465,9 @@ test("first raster promotes its staged marker and destination atomically", async
 test("startup navigation status is visible before the first map", async () => {
   const { page } = await harness()
   page.receiveMessage({ data: envelope("locating", "nav.status", { status: "locating" }) })
-  assert.equal(page.startupStatus, "LOCATING")
+  assert.equal(page.startupStatus, "ĐANG ĐỊNH VỊ…")
   page.receiveMessage({ data: envelope("gps-low", "nav.status", { status: "gpsLow" }) })
-  assert.equal(page.startupStatus, "GPS LOW")
+  assert.equal(page.startupStatus, "GPS YẾU, ĐANG CHỜ…")
 })
 
 test("render.cancel releases a matching prepared generation", async () => {
@@ -1712,7 +1634,7 @@ test("accepts windowed unique chunk IDs in offset order and publishes a refresh 
   })) })
   assert.equal(page.mapPath, oldURI)
   assert.equal(page.confirmedMap.uri, oldURI)
-  assert.equal(page.navMarkerPath, "/common/marker-cursor-v4.png")
+  assert.equal(page.navMarkerPath, "/common/marker-disc.png")
 
   page.receiveMessage({ data: envelope("chunk-1", "map.asset.chunk", {
     asset: nextAsset, run: RUN, scene: nextScene, offset: 0,
@@ -1735,7 +1657,7 @@ test("accepts windowed unique chunk IDs in offset order and publishes a refresh 
   page.mapComplete(page.pendingPublication.token)
   assert.equal(page.confirmedMap.scene, nextScene)
   assert.equal(page.mapPath, `internal://files/${nextAsset}.png`)
-  assert.equal(page.navMarkerPath, "/common/marker-cursor-v4.png")
+  assert.equal(page.navMarkerPath, "/common/marker-disc.png")
   assert.equal(page.navDestinationPath, "/common/destination-edge-1.png")
 })
 
