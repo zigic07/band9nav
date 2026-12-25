@@ -90,11 +90,45 @@ final class BandCommandsTests: XCTestCase {
         """))
     }
 
+    /// `CompanionDevice.device_type` is a required field, so Android's zero is on the wire (ADR 0025).
+    func testAuthDeviceInfoCanIdentifyAndroidAndChangesOnlyTheDeviceType() {
+        let encoded = BandCommands.authDeviceInfo(
+            apiLevel: 17,
+            phoneName: "BlueBand iPhone",
+            region: "US",
+            platform: .android
+        )
+
+        XCTAssertEqual(encoded, Data(testHex: """
+            0800
+            1500008841
+            1a0f426c756542616e64206950686f6e65
+            20ffffffff0f
+            2a025553
+        """))
+    }
+
     func testAuthStatusReadsNestedAuthStatusWhenTopLevelIsAbsent() throws {
         var auth = ProtoWriter()
         auth.putVarint(field: 8, value: 5)
         let command = BandCommand(type: 1, subtype: 27, bodyField: 3, body: auth.data)
 
         XCTAssertEqual(try BandCommands.authStatus(command), 5)
+    }
+
+    /// Literal answers: account field 3 holds `auth_device_confirm(33) {confirm_result(1)}` or `error_code(3)`.
+    func testSignInAnswerNamesTheConfirmationOrTheErrorCode() throws {
+        let answers: [(body: String, expected: String?)] = [
+            ("1a058a02020801", "confirm=true"),
+            ("1a058a02020800", "confirm=false"),
+            ("1a088a0205080110ff01", "confirm=true"),
+            ("1a021804", "errorCode=4"),
+            ("1a0142", nil),
+            ("", nil),
+        ]
+        for (body, expected) in answers {
+            let command = try BandCommand.decode(Data(testHex: "0801101b" + body))
+            XCTAssertEqual(BandCommands.signInAnswer(command), expected, body)
+        }
     }
 }

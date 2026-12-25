@@ -1,4 +1,5 @@
 import Foundation
+import BlueBandCore
 
 public struct NavigationDebugEntry: Equatable, Sendable {
     public let sequence: Int
@@ -24,7 +25,8 @@ public enum NavigationDebugFormatter {
         instructions: [RouteInstruction],
         entries: [NavigationDebugEntry],
         build: String = "unknown",
-        runtime: [String: String] = [:]
+        runtime: [String: String] = [:],
+        bandLog: [BandLogEntry] = []
     ) -> String {
         var lines = [
             "BlueBandMap navigation debug",
@@ -51,6 +53,8 @@ public enum NavigationDebugFormatter {
         for key in runtime.keys.sorted() {
             lines.append("\(oneLine(key))=\(oneLine(runtime[key] ?? ""))")
         }
+        lines.append(bandLog.isEmpty ? "bandLog=none" : "bandLog:")
+        lines += bandLog.map(bandLine)
         if entries.isEmpty {
             lines.append("events=none")
         } else {
@@ -73,6 +77,16 @@ public enum NavigationDebugFormatter {
             )
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Clock time, because the owner compares these lines with what the Band showed.
+    public static func bandLine(_ entry: BandLogEntry) -> String {
+        let time = Calendar.current.dateComponents([.hour, .minute, .second, .nanosecond], from: entry.date)
+        let clock = String(
+            format: "%02ld:%02ld:%02ld.%03ld",
+            time.hour ?? 0, time.minute ?? 0, time.second ?? 0, (time.nanosecond ?? 0) / 1_000_000
+        )
+        return "[\(clock)] #\(entry.sequence) \(oneLine(entry.stage)) \(oneLine(entry.detail))"
     }
 
     public static func coordinateSummary(_ point: GeoPoint?) -> String {

@@ -1,4 +1,5 @@
 import XCTest
+import BlueBandCore
 @testable import BlueBandMapCore
 
 final class NavigationDebugTests: XCTestCase {
@@ -48,6 +49,39 @@ final class NavigationDebugTests: XCTestCase {
         )
         XCTAssertFalse(output.contains("10.123456"))
         XCTAssertFalse(output.contains("106.987654"))
+    }
+
+    func testExportListsTheBandLogWithClockTimesBeforeNavigationEvents() throws {
+        let date = try XCTUnwrap(Calendar.current.date(from: DateComponents(
+            year: 2026, month: 12, day: 25, hour: 8, minute: 9, second: 5, nanosecond: 500_000_000
+        )))
+        let output = NavigationDebugFormatter.export(
+            state: "idle", start: nil, destination: nil, routeDistanceMeters: nil,
+            alternativePathCount: nil, instructions: [], entries: [
+                NavigationDebugEntry(sequence: 1, elapsedMilliseconds: 12, stage: "route.request", detail: ""),
+            ],
+            bandLog: [
+                BandLogEntry(sequence: 7, date: date, stage: "tx 20/4", detail: "launchApp package=demo"),
+                BandLogEntry(sequence: 8, date: date, stage: "rx 20/4", detail: "launchApp status=2\nforged=1"),
+            ]
+        )
+
+        XCTAssertTrue(output.contains(
+            "bandLog:\n[08:09:05.500] #7 tx 20/4 launchApp package=demo\n"
+                + "[08:09:05.500] #8 rx 20/4 launchApp status=2 forged=1\n"
+        ), output)
+        XCTAssertLessThan(
+            try XCTUnwrap(output.range(of: "bandLog:")?.lowerBound),
+            try XCTUnwrap(output.range(of: "events:")?.lowerBound)
+        )
+    }
+
+    func testExportSaysSoWhenTheBandLogIsEmpty() {
+        let output = NavigationDebugFormatter.export(
+            state: "idle", start: nil, destination: nil, routeDistanceMeters: nil,
+            alternativePathCount: nil, instructions: [], entries: []
+        )
+        XCTAssertTrue(output.contains("bandLog=none"))
     }
 
     func testExportFrontLoadsTheLatestEventBeforeTheFullEventRing() throws {

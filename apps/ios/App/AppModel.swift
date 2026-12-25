@@ -14,6 +14,15 @@ enum LiveNavigationState: Equatable, Sendable {
 }
 enum NavigationRuntimeError: Swift.Error { case bandDisplayFailed(String) }
 
+/// Limits for "Kích hoạt app trên vòng" (ADR 0025). The Android hold and the settle time are the
+/// ones Navil uses.
+struct BandActivationTiming: Sendable {
+    var androidHold: Duration = .seconds(3)
+    var settle: Duration = .seconds(1)
+    var linkLimit: Duration = .seconds(20)
+    var answerLimit: Duration = .seconds(8)
+}
+
 struct EchoEntry: Identifiable, Equatable, Sendable {
     let id: String
     let source: ApplicationEnvelope.Source
@@ -82,6 +91,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var navigationAlternativePathCount: Int?
     @Published private(set) var navigationInstructions: [RouteInstruction] = []
     @Published private(set) var navigationDebugEntries: [NavigationDebugEntry] = []
+    /// Sign-ins and quick-app packets; unlike the navigation log it is not reset by a new navigation.
+    @Published private(set) var bandLog: [BandLogEntry] = []
     @Published private(set) var errorMessage: String?
     @Published private(set) var locationHealth = "Chưa bắt đầu định vị"
     @Published private(set) var locationNeedsSettings = false
@@ -148,6 +159,9 @@ final class AppModel: ObservableObject {
     private let scanDuration: Duration
     private var scanGeneration = 0
     private var eventTask: Task<Void, Never>?
+    private let activationTiming: BandActivationTiming
+    private var activationTask: Task<Void, Never>?
+    private var connectedBand: BandCandidate?
     private var navigationTask: Task<Void, Never>?
     private var navigationGeneration = 0
     private var rerouteTask: Task<Void, Never>?
@@ -205,8 +219,10 @@ final class AppModel: ObservableObject {
         defaults: UserDefaults = .standard,
         scanDuration: Duration = .seconds(15),
         performanceTrace: PerformanceTraceRecorder? = nil,
-        replayFactory: @escaping @MainActor (Bool) -> NavigationReplay = { NavigationReplay(fullFlow: $0) }
+        replayFactory: @escaping @MainActor (Bool) -> NavigationReplay = { NavigationReplay(fullFlow: $0) },
+        activation: BandActivationTiming = BandActivationTiming()
     ) {
+        activationTiming = activation
         let trace = performanceTrace ?? PerformanceTraceRecorder(directory:
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("PerformanceTraces", isDirectory: true))
@@ -262,6 +278,12 @@ final class AppModel: ObservableObject {
             guard let self, navigationReplay == nil else { return }
             performanceFixes.received(timestamp: location.timestamp, accuracy: location.horizontalAccuracy,
                 speed: location.speed, accepted: accepted, reason: reason)
+        }
+        Task { [weak self, changes = session.log.changes] in
+            for await _ in changes {
+                guard let self else { return }
+                bandLog = self.session.log.snapshot()
+            }
         }
         corridorLink.onDisplay = { [weak self] view, seq in self?.corridorDisplayed(view, sequence: seq) }
         corridorLink.onViewRequest = { [weak self] view, seq, timestamp, missing in
@@ -533,23 +555,10 @@ final class AppModel: ObservableObject {
 
     func connect(to candidate: BandCandidate) async {
         guard sessionState == .idle || sessionState == .scanning else { return }
-        let key: AuthKey
-        do {
-            guard let value = try keyStore.load() else { errorMessage = "Hãy lưu AuthKey trước khi kết nối."; return }
-            key = value
-        } catch { errorMessage = "Không đọc được AuthKey trong Keychain."; return }
+        guard let key = loadAuthKeyForConnection() else { return }
         if sessionState == .scanning { await stopScan() }
         do {
-            sessionState = .connecting
-            try await session.connect(candidate: candidate, authKey: key)
-            sessionState = .readingDeviceProof
-            snapshot = try await session.requestProofData()
-            let band = RememberedBand(id: candidate.id, name: candidate.name, lastConnectedAt: Date())
-            bandStore.save(band)
-            rememberedBand = band
-            sessionState = .waitingForRpk
-            rpkState = .waiting
-            listenForEvents()
+            try await openSession(with: candidate, key: key)
             await openBandApplication()
         } catch {
             await session.disconnect()
@@ -557,6 +566,28 @@ final class AppModel: ObservableObject {
             rpkState = .locked
             errorMessage = safeMessage(for: error)
         }
+    }
+
+    private func loadAuthKeyForConnection() -> AuthKey? {
+        do {
+            if let key = try keyStore.load() { return key }
+            errorMessage = "Hãy lưu AuthKey trước khi kết nối."
+        } catch { errorMessage = "Không đọc được AuthKey trong Keychain." }
+        return nil
+    }
+
+    private func openSession(with candidate: BandCandidate, key: AuthKey, linkLimit: Duration? = nil) async throws {
+        sessionState = .connecting
+        try await session.connect(candidate: candidate, authKey: key, linkLimit: linkLimit)
+        sessionState = .readingDeviceProof
+        snapshot = try await session.requestProofData()
+        let band = RememberedBand(id: candidate.id, name: candidate.name, lastConnectedAt: Date())
+        bandStore.save(band)
+        rememberedBand = band
+        connectedBand = candidate
+        sessionState = .waitingForRpk
+        rpkState = .waiting
+        listenForEvents()
     }
 
     /// Band 9 fork: a Band paired with an iPhone hides third-party app icons, so the phone opens
@@ -612,11 +643,7 @@ final class AppModel: ObservableObject {
         guard errorMessage == nil else { return }
 
         if !wasReady {
-            let deadline = ContinuousClock.now + .seconds(8)
-            while rpkState != .ready, sessionState != .idle, errorMessage == nil, ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-            guard rpkState == .ready else {
+            guard await waitForBandApplication(limit: .seconds(8)) else {
                 if sessionState != .idle, errorMessage == nil {
                     errorMessage = "BlueBandMap trên vòng chưa sẵn sàng. Hãy thử lại."
                 }
@@ -627,15 +654,108 @@ final class AppModel: ObservableObject {
         startNavigation()
     }
 
+    private func waitForBandApplication(limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while rpkState != .ready, sessionState != .idle, errorMessage == nil, !Task.isCancelled,
+              ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return rpkState == .ready
+    }
+
+    /// Band 9 fork: what the activation is doing right now, nil when it is not running.
+    @Published private(set) var bandActivationStatus: String?
+
+    /// Firmware 2.3.98 is reported to open an app that an iPhone installed only after it has seen
+    /// one Android sign-in (ADR 0025). Signs in as Android once, always returns as an iPhone, then
+    /// opens BlueBandMap.
+    func activateBandApplication() async {
+        guard activationTask == nil, !isOpeningBandApplication, !isStartingNavigation, !isNavigationRunning,
+              sessionState == .waitingForRpk || sessionState == .applicationReady,
+              let band = connectedBand, let key = loadAuthKeyForConnection() else { return }
+        let task = Task { await runActivation(band: band, key: key) }
+        activationTask = task
+        await task.value
+        activationTask = nil
+        bandActivationStatus = nil
+    }
+
+    /// Cancelled only by `disconnect()`, which then also puts the state back to idle.
+    private func runActivation(band: BandCandidate, key: AuthKey) async {
+        errorMessage = nil
+        bandActivationStatus = "Đang xác thực như máy Android…"
+        await closeSession()
+        guard !Task.isCancelled else { return }
+        sessionState = .connecting
+        var isVisited = true
+        do {
+            try await session.visitAsAndroid(
+                candidate: band, authKey: key,
+                hold: activationTiming.androidHold, linkLimit: activationTiming.linkLimit
+            )
+        } catch { isVisited = false }
+        guard !Task.isCancelled else { return }
+
+        bandActivationStatus = "Đang quay lại iPhone…"
+        guard await returnAsIPhone(band: band, key: key) else { return }
+        try? await Task.sleep(for: activationTiming.settle)
+        guard !Task.isCancelled else { return }
+        // The app is already open and was refused; opening it again would hide the reason.
+        if case .failed = rpkState { return }
+
+        bandActivationStatus = "Đang mở BlueBandMap…"
+        let result = await openBandApplication()
+        guard !Task.isCancelled else { errorMessage = nil; return }
+        guard isVisited || result == .notInstalled else {
+            errorMessage = "Vòng không nhận lượt xác thực Android nên chưa kích hoạt được. Hãy đóng Mi Fitness rồi thử lại."
+            return
+        }
+        guard result == .launched else { return }
+        let isReady = await waitForBandApplication(limit: activationTiming.answerLimit)
+        guard !Task.isCancelled, !isReady, errorMessage == nil else { return }
+        errorMessage = "Đã kích hoạt nhưng BlueBandMap trên vòng chưa trả lời. Hãy xuất Debug log để kiểm tra."
+    }
+
+    /// Tried twice: the Band should not be left with an Android sign-in as the last one it saw.
+    private func returnAsIPhone(band: BandCandidate, key: AuthKey) async -> Bool {
+        for attempt in 1...2 {
+            do {
+                try await openSession(with: band, key: key, linkLimit: activationTiming.linkLimit)
+                return !Task.isCancelled
+            } catch {
+                await session.disconnect()
+                guard !Task.isCancelled else { return false }
+                if attempt == 1 {
+                    try? await Task.sleep(for: activationTiming.settle)
+                    guard !Task.isCancelled else { return false }
+                }
+            }
+        }
+        sessionState = .idle
+        rpkState = .locked
+        errorMessage = "Chưa nối lại được với vòng sau khi kích hoạt. Hãy bấm Kết nối để vào lại."
+        return false
+    }
+
     func disconnect() async {
         guard sessionState != .idle else { return }
+        if let activationTask {
+            activationTask.cancel()
+            // A write that the Band never answers ends only when the session closes.
+            await session.disconnect()
+            await activationTask.value
+        }
+        await closeSession()
+        sessionState = .idle
+    }
+
+    private func closeSession() async {
         stopNavigation()
         sessionState = .disconnecting
         eventTask?.cancel()
         renderCoordinator.disconnected()
         await session.disconnect()
         rpkState = .locked
-        sessionState = .idle
     }
 
     func startAutomaticNavigationTest(fullFlow: Bool = false) {
@@ -2025,7 +2145,8 @@ final class AppModel: ObservableObject {
                 "locationHealth": locationClient.healthText,
                 "mapLatency": "fixToDisplayMs=\(lastMapFixAgeMilliseconds.map(String.init) ?? "none") violations=\(latencyViolations)",
                 "mapFreshness": "displayedFixAgeMs=\(displayedFixTimestamp.map { Int(max(0, Date().timeIntervalSince($0) * 1000)) }.map(String.init) ?? "none")"
-            ]
+            ],
+            bandLog: session.log.snapshot()
         )
     }
 

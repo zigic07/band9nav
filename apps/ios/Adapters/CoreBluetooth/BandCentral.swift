@@ -22,8 +22,21 @@ final class BandCentral: NSObject, BandCentralProtocol, @unchecked Sendable {
     private var scanContinuation: AsyncThrowingStream<[BandCandidate], Swift.Error>.Continuation?
     private var peripherals: [UUID: CBPeripheral] = [:]
     private var candidates: [UUID: BandCandidate] = [:]
-    private var pendingConnect: (id: UUID, continuation: CheckedContinuation<any BandLink, Swift.Error>)?
+    private var pendingConnect: ConnectRequest?
     private var activeLinks: [UUID: CoreBluetoothBandLink] = [:]
+
+    /// Its properties are read and written on `queue` only.
+    private final class ConnectRequest: @unchecked Sendable {
+        let id: UUID
+        var continuation: CheckedContinuation<any BandLink, Swift.Error>?
+        var isWithdrawn = false
+        init(id: UUID) { self.id = id }
+
+        func finish(_ result: Result<any BandLink, Swift.Error>) {
+            continuation?.resume(with: isWithdrawn ? .failure(CancellationError()) : result)
+            continuation = nil
+        }
+    }
 
     override init() {
         super.init()
@@ -57,9 +70,37 @@ final class BandCentral: NSObject, BandCentralProtocol, @unchecked Sendable {
         }
     }
 
+    /// CoreBluetooth keeps a request to an absent Band open for ever; cancelling the calling task
+    /// withdraws it so that the next connection is possible.
     func connect(id: UUID) async throws -> any BandLink {
-        try await withCheckedThrowingContinuation { continuation in
+        let request = ConnectRequest(id: id)
+        return try await withTaskCancellationHandler {
+            try await start(request)
+        } onCancel: {
+            queue.async { self.withdraw(request) }
+        }
+    }
+
+    /// The request normally ends with the disconnect event that answers the cancellation, so that a
+    /// late event cannot hit the next request. It ends after a second even without that event.
+    private func withdraw(_ request: ConnectRequest) {
+        request.isWithdrawn = true
+        guard request.continuation != nil, let peripheral = peripherals[request.id] else { return }
+        manager.cancelPeripheralConnection(peripheral)
+        queue.asyncAfter(deadline: .now() + 1) {
+            if self.pendingConnect === request { self.pendingConnect = nil }
+            request.finish(.failure(CancellationError()))
+        }
+    }
+
+    private func start(_ request: ConnectRequest) async throws -> any BandLink {
+        let id = request.id
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
+                guard !request.isWithdrawn else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 guard self.pendingConnect == nil else {
                     continuation.resume(throwing: BandBLEError.connectionInProgress)
                     return
@@ -74,7 +115,8 @@ final class BandCentral: NSObject, BandCentralProtocol, @unchecked Sendable {
                 self.manager.stopScan()
                 self.scanContinuation?.finish()
                 self.scanContinuation = nil
-                self.pendingConnect = (id, continuation)
+                request.continuation = continuation
+                self.pendingConnect = request
                 self.manager.connect(peripheral, options: nil)
             }
         }
@@ -135,7 +177,7 @@ extension BandCentral: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard let pending = pendingConnect, pending.id == peripheral.identifier else {
+        guard let pending = pendingConnect, pending.id == peripheral.identifier, !pending.isWithdrawn else {
             central.cancelPeripheralConnection(peripheral)
             return
         }
@@ -153,12 +195,14 @@ extension BandCentral: CBCentralManagerDelegate {
         Task {
             do {
                 try await link.prepare()
-                pending.continuation.resume(returning: link)
+                queue.async { pending.finish(.success(link)) }
             } catch {
-                pending.continuation.resume(throwing: error)
                 queue.async {
-                    self.activeLinks.removeValue(forKey: peripheral.identifier)
-                    self.manager.cancelPeripheralConnection(peripheral)
+                    if self.activeLinks[peripheral.identifier] === link {
+                        self.activeLinks.removeValue(forKey: peripheral.identifier)
+                        self.manager.cancelPeripheralConnection(peripheral)
+                    }
+                    pending.finish(.failure(error))
                 }
             }
         }
@@ -167,13 +211,13 @@ extension BandCentral: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Swift.Error?) {
         guard let pending = pendingConnect, pending.id == peripheral.identifier else { return }
         pendingConnect = nil
-        pending.continuation.resume(throwing: BandBLEError.connectionFailed)
+        pending.finish(.failure(BandBLEError.connectionFailed))
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Swift.Error?) {
         if let pending = pendingConnect, pending.id == peripheral.identifier {
             pendingConnect = nil
-            pending.continuation.resume(throwing: BandBLEError.disconnected)
+            pending.finish(.failure(BandBLEError.disconnected))
         }
         activeLinks.removeValue(forKey: peripheral.identifier)?.didDisconnect()
     }

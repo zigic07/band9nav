@@ -66,6 +66,13 @@ public struct WatchNonce: Equatable, Sendable {
     public let hmac: Data
 }
 
+/// The kind of phone announced at sign-in (`CompanionDevice.device_type` in 1/27). Ordinary
+/// connections are always `.iOS`; `.android` exists for the short visit described in ADR 0025.
+public enum CompanionPlatform: UInt64, Equatable, Sendable {
+    case android = 0
+    case iOS = 1
+}
+
 public enum BandCommands {
     public enum Error: Swift.Error, Equatable {
         case unexpectedCommand
@@ -97,9 +104,14 @@ public enum BandCommands {
     public static let deviceInfoRequest = BandCommand(type: 2, subtype: 2)
     public static let deviceStateRequest = BandCommand(type: 2, subtype: 78)
 
-    public static func authDeviceInfo(apiLevel: Float, phoneName: String, region: String) -> Data {
+    public static func authDeviceInfo(
+        apiLevel: Float,
+        phoneName: String,
+        region: String,
+        platform: CompanionPlatform = .iOS
+    ) -> Data {
         var info = ProtoWriter()
-        info.putVarint(field: 1, value: 1)
+        info.putVarint(field: 1, value: platform.rawValue)
         info.putFixed32(field: 2, value: apiLevel.bitPattern)
         info.putString(field: 3, value: phoneName)
         info.putVarint(field: 4, value: UInt64(UInt32.max))
@@ -114,6 +126,18 @@ public enum BandCommands {
         guard let raw else { return nil }
         guard raw <= UInt64(UInt32.max) else { throw BandCommand.Error.integerOutOfRange }
         return UInt32(raw)
+    }
+
+    /// What the Band's answer to 1/27 says besides its status: `confirm_result` (33.1) or
+    /// `error_code` (3). For the Debug log only; whether a sign-in counts does not depend on it.
+    public static func signInAnswer(_ command: BandCommand) -> String? {
+        guard command.bodyField == 3, let body = command.body,
+              let account = try? ProtoReader(data: body).allFields() else { return nil }
+        if let code = account.firstVarint(field: 3) { return "errorCode=\(code)" }
+        guard let confirmation = account.firstBytes(field: 33),
+              let fields = try? ProtoReader(data: confirmation).allFields(),
+              let result = fields.firstVarint(field: 1) else { return nil }
+        return "confirm=\(result != 0)"
     }
 
     public static func parseWatchNonce(_ command: BandCommand) throws -> WatchNonce {

@@ -9,8 +9,11 @@ Hai phần phải đi cùng nhau: app iPhone 0.6.0 chỉ làm việc với RPK 0
 | Hạng mục | Trạng thái |
 |---|---|
 | RPK 0.7.0, bố cục 192×490 | Dựng được, 69/69 kiểm thử đạt trên máy tính |
-| App iPhone: bố cục 192×490, tìm kiếm địa điểm, nhập AuthKey từ Mi Fitness | Đã viết kèm kiểm thử, **chưa biên dịch** (máy này không có Swift). GitHub Actions sẽ biên dịch và chạy kiểm thử khi đẩy mã lên |
-| RPK chạy trên Band 9, kết nối iPhone ↔ Band 9, dẫn đường | **Chưa thử trên thiết bị thật** |
+| App iPhone: bố cục 192×490, nhập AuthKey từ Mi Fitness | Kiểm thử tự động đạt trên GitHub Actions |
+| App iPhone: tìm kiếm địa điểm | Đã chạy trên iPhone thật |
+| Kết nối iPhone ↔ Band 9, xác thực, đọc pin và firmware | Đã chạy trên Band 9 thật (firmware 2.3.98) |
+| BlueBandMap mở và chạy trên vòng | **Chưa được trên firmware 2.3.98**: vòng thấy app nhưng không mở. Bản 0.6.0 (47) thêm nút **Kích hoạt app trên vòng** để thử cách sửa, chưa thử trên thiết bị thật |
+| Dẫn đường trên vòng | **Chưa thử được**, vì phải mở được app trước |
 | Vùng an toàn ở hai đầu bo tròn của màn hình | Ước lượng theo hình học từ Band 10, chưa đo trên Band 9 thật |
 
 ## Bước 1: cài RPK lên Band 9 (làm trước, không cần dựng app)
@@ -32,7 +35,7 @@ Nếu bước này thất bại thì dừng lại và báo lỗi hiển thị, v
    - **Repository checks**: kiểm thử gói Swift, RPK và các kiểm tra khác trên Linux.
 3. Khi **Band 9 IPA** chạy xong, tải artifact `band9nav-ipa`, giải nén được `Band9Nav-unsigned.ipa`.
 
-Mã Swift chưa từng được biên dịch, nên lần chạy đầu có thể báo lỗi. Khi đó hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file cài; hai workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai.
+Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file cài; hai workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai.
 
 Không đưa AuthKey, khóa Vietmap hay file `manifest.sqlite` lên repo. Các khóa chỉ nhập trong app.
 
@@ -64,9 +67,13 @@ Vẫn có thể nhập tọa độ trực tiếp trong **Cấu hình → Điểm
 
 ## Bước 6: kết nối và thử
 
-1. **Đóng hẳn Mi Fitness và AstroBox** (band chỉ nhận một phiên tại một thời điểm).
-2. Trong app iPhone: **Kết nối** → chọn Band 9. App iPhone tự ra lệnh mở BlueBandMap trên vòng. Nếu vòng không mở, bấm **Mở app trên vòng** ở mục RPK trust. Lần đầu app sẽ ghi nhớ dấu vân tay RPK.
-3. Bấm **Bắt đầu điều hướng** và kiểm tra bản đồ trên band. Nếu app trên vòng đã bị đóng, nút này mở lại nó trước.
+1. **Đóng hẳn Mi Fitness, AstroBox và G Navigation** (band chỉ nhận một phiên tại một thời điểm).
+2. Trong app iPhone: **Kết nối** → chọn Band 9. App iPhone tự ra lệnh mở BlueBandMap trên vòng. Lần đầu app sẽ ghi nhớ dấu vân tay RPK.
+3. Nếu vòng không mở BlueBandMap, bấm **Kích hoạt app trên vòng** ở mục RPK trust và để iPhone cạnh vòng khoảng 10–15 giây. App ngắt kết nối, xác thực một lần như máy Android, rồi tự nối lại như iPhone và mở BlueBandMap. Trong lúc đó vòng báo mất kết nối là bình thường.
+4. Những lần sau thử **Mở app trên vòng** trước. Chỉ kích hoạt lại khi vòng không mở, ví dụ sau khi cài RPK mới.
+5. Bấm **Bắt đầu điều hướng** và kiểm tra bản đồ trên band. Nếu app trên vòng đã bị đóng, nút này mở lại nó trước.
+
+Nếu vẫn không mở được, xuất log ngay sau khi thử: **Export debug log** → **Log tóm tắt (.txt)**. Phần `bandLog` ghi từng lần xác thực, danh sách app vòng trả về, lệnh mở đã gửi, lý do nếu bị từ chối và lúc mất kết nối. Log không chứa AuthKey, nhưng có tên các app cài thêm trên vòng.
 
 Ghi lại để chỉnh tiếp:
 
@@ -83,11 +90,12 @@ Ghi lại để chỉnh tiếp:
 
 ## Thay đổi so với bản gốc
 
-- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (40), iOS 0.6.0 (46).
+- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (40), iOS 0.6.0 (47).
 - **Tìm kiếm địa điểm**: `packages/BlueBandKit/Sources/BlueBandMapCore/VietmapPlaceSearch.swift` (Vietmap Autocomplete v4 và Place v4), `apps/ios/App/PlaceSearchView.swift`, cùng phần nối trong `AppModel.swift` và `ContentView.swift`.
 - **Nhập AuthKey từ Mi Fitness**: `apps/ios/Adapters/MiFitness/MiFitnessKeyReader.swift` (phỏng theo Freeband, MIT; xem `THIRD_PARTY_NOTICES.md`), nút nhập trong `ConfigView.swift`.
 - Đổi nhãn “Band 10” thành “Band 9” trong app iPhone và màn hình chờ của RPK.
 - **Tự mở app trên vòng** (lệnh 20/0 rồi 20/4, giống ứng dụng chính thức): `BandSession.launchApplication()`, nút “Mở app trên vòng”; xem `docs/adr/0024-phone-launches-band-app.md`.
+- **Kích hoạt app trên vòng** (xác thực một lần như máy Android) và phần `bandLog` trong Debug log: `BandSession.visitAsAndroid()`, `BandLog.swift`; xem `docs/adr/0025-android-visit-before-launch.md`.
 - Thêm `.github/workflows/band9-ipa.yml`: dựng IPA chưa ký, không chạy bộ kiểm thử mô phỏng.
 - Kiểm thử đi kèm đã được sửa theo kích thước mới và bổ sung cho các phần thêm vào.
 

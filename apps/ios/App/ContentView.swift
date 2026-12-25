@@ -85,9 +85,10 @@ struct ContentView: View {
                     Button(model.isOpeningBandApplication ? "Đang mở app trên vòng…" : "Mở app trên vòng") {
                         Task { await model.openBandApplication() }
                     }
-                    .disabled(model.isOpeningBandApplication)
+                    .disabled(model.isOpeningBandApplication || model.bandActivationStatus != nil)
                     .accessibilityIdentifier("band.launch")
                 }
+                bandActivationControls
                 Button("Reset trusted fingerprint", role: .destructive) { Task { await model.resetTrustedRPK() } }
             }
             destinationSection
@@ -105,6 +106,21 @@ struct ContentView: View {
                 Text("Active background navigation • motorcycle • raster route-card")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    // Stays visible while it runs, because the session goes through "connecting" twice meanwhile.
+    @ViewBuilder
+    private var bandActivationControls: some View {
+        if model.bandActivationStatus != nil || model.sessionState == .waitingForRpk || model.sessionState == .applicationReady {
+            Button(model.bandActivationStatus ?? "Kích hoạt app trên vòng") {
+                Task { await model.activateBandApplication() }
+            }
+            .disabled(model.bandActivationStatus != nil || model.isOpeningBandApplication
+                || model.isStartingNavigation || model.isNavigationRunning)
+            .accessibilityIdentifier("band.activate")
+            Text("Dùng một lần sau khi cài RPK, nếu vòng không mở được BlueBandMap. App ngắt rồi nối lại vòng hai lần, mất khoảng 10–15 giây.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -186,6 +202,15 @@ struct ContentView: View {
                     && model.sessionState != .waitingForRpk && model.sessionState != .applicationReady))
             }
             performanceControls
+            if !model.bandLog.isEmpty {
+                DisclosureGroup("Debug log vòng (\(model.bandLog.count))") {
+                    ForEach(model.bandLog, id: \.sequence) { entry in
+                        Text(NavigationDebugFormatter.bandLine(entry))
+                            .font(.caption2)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
             if !model.navigationDebugEntries.isEmpty {
                 DisclosureGroup("Debug log (\(model.navigationDebugEntries.count))") {
                     ForEach(model.navigationDebugEntries, id: \.sequence) { entry in
@@ -220,7 +245,7 @@ struct ContentView: View {
         MeasurementControls(model: model, navigationIsActive: navigationIsActive)
         Menu {
             Button("Log tóm tắt (.txt)") { isDebugExportPresented = true }
-                .disabled(model.navigationDebugEntries.isEmpty)
+                .disabled(model.navigationDebugEntries.isEmpty && model.bandLog.isEmpty)
             Button("Performance trace (.jsonl)") {
                 isPreparingTrace = true
                 Task {

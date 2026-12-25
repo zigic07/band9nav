@@ -110,6 +110,7 @@ final class BandSessionTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? BandSessionError, .notConnected)
         }
+        await waitForLog(session, containing: "link result=lost")
 
         await transport.releaseSuspendedSend()
         await session.disconnect()
@@ -266,6 +267,323 @@ final class BandSessionTests: XCTestCase {
         await session.disconnect()
     }
 
+    // MARK: - Android visit (ADR 0025)
+
+    func testAndroidVisitSignsInAsAndroidAsksReadOnlyQuestionsAndLeavesTheNextConnectionAlone() async throws {
+        let visit = try signedInTransport()
+        let ordinary = try readyTransport()
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([visit, ordinary]))
+
+        try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(30))
+
+        let visitBodies = await visit.sentBodies()
+        XCTAssertEqual(visitBodies.count, 5)
+        XCTAssertEqual(visitBodies[1], try signInBody(.android))
+        XCTAssertEqual(try visitBodies.dropFirst(2).map(decrypted), [
+            ThirdPartyAppCodec.appListRequest.encode(),
+            BandCommands.batteryRequest.encode(),
+            BandCommands.deviceInfoRequest.encode(),
+        ])
+        let closed = await visit.closed()
+        let state = await session.state()
+        XCTAssertTrue(closed)
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(logLines(session), [
+            "signIn identity=android result=ok",
+            "tx 20/0 appList",
+            "visit identity=android result=held",
+        ])
+
+        try await session.connect(candidate: band, authKey: authKey)
+        let ordinaryBodies = await ordinary.sentBodies()
+        XCTAssertEqual(ordinaryBodies[1], try signInBody(.iOS))
+        await session.disconnect()
+    }
+
+    /// AstroBox tells its users that the Band hanging up here is normal, so it must not look like a failure.
+    func testAndroidVisitCountsWhenTheBandHangsUpByItself() async throws {
+        for lastSend in [2, 5] {
+            let transport = try signedInTransport(endsAfterSends: lastSend)
+            let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+            let startedAt = ContinuousClock.now
+
+            try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .seconds(30))
+
+            XCTAssertLessThan(startedAt.duration(to: ContinuousClock.now), .seconds(5))
+            let closed = await transport.closed()
+            let state = await session.state()
+            XCTAssertTrue(closed)
+            XCTAssertEqual(state, .idle)
+            XCTAssertEqual(logLines(session).last, "visit identity=android result=linkLost")
+        }
+    }
+
+    /// Only the end of the link ends a visit early. A question that could not be sent must neither
+    /// shorten it nor look as if the Band had hung up.
+    func testAndroidVisitLastsWhenAQuestionCannotBeSent() async throws {
+        let transport = try signedInTransport(failsFromSend: 3)
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+        let startedAt = ContinuousClock.now
+
+        try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(60))
+
+        XCTAssertGreaterThanOrEqual(startedAt.duration(to: ContinuousClock.now), .milliseconds(60))
+        XCTAssertEqual(logLines(session), [
+            "signIn identity=android result=ok",
+            "failed 20/0 reason=failed appList",
+            "visit identity=android result=held",
+        ])
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+    }
+
+    func testAndroidVisitEndsOnTimeEvenWhenTheBandNeverAnswersAWrite() async throws {
+        let transport = try signedInTransport(suspendSendNumber: 3)
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+        let ended = expectation(description: "visit ended")
+        let visit = Task {
+            defer { ended.fulfill() }
+            try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(30))
+        }
+
+        await fulfillment(of: [ended], timeout: 2)
+
+        await transport.releaseSuspendedSend()
+        try await visit.value
+        XCTAssertEqual(logLines(session).last, "visit identity=android result=held")
+    }
+
+    func testAndroidVisitReportsARefusedSignIn() async throws {
+        let transport = SessionTransport(responses: [
+            [watchMessage(hmac: try validWatchHMAC())],
+            [BandTransportMessage(channel: 1, opcode: 1, body: Data([0x08, 0x01, 0x10, 0x1B, 0xA0, 0x06, 0x03]))]
+        ])
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+
+        do {
+            try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(30))
+            XCTFail("Expected the refusal to be reported")
+        } catch {
+            XCTAssertEqual(error as? BandAuthenticationError, .rejected(status: 3))
+        }
+        let closed = await transport.closed()
+        let state = await session.state()
+        XCTAssertTrue(closed)
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(logLines(session), ["signIn identity=android result=failed reason=rejected status=3"])
+    }
+
+    func testAndroidVisitNeverReplacesAConnectionThatIsInUse() async throws {
+        let transport = try readyTransport()
+        let central = SessionCentral()
+        let session = makeSession(central: central, factory: TransportFactory([transport]))
+        try await session.connect(candidate: band, authKey: authKey)
+
+        do {
+            try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(30))
+            XCTFail("Expected the open connection to be kept")
+        } catch {
+            XCTAssertEqual(error as? BandSessionError, .alreadyConnected)
+        }
+        let connections = await central.count()
+        let closed = await transport.closed()
+        XCTAssertEqual(connections, 1)
+        XCTAssertFalse(closed)
+        await session.disconnect()
+    }
+
+    func testCancellingAnAndroidVisitClosesItsLink() async throws {
+        let transport = try signedInTransport()
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+        let visit = Task { try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .seconds(30)) }
+        await transport.waitForSendCount(5)
+
+        visit.cancel()
+
+        do {
+            try await visit.value
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        let closed = await transport.closed()
+        let state = await session.state()
+        XCTAssertTrue(closed)
+        XCTAssertEqual(state, .idle)
+    }
+
+    func testConnectingWithALimitGivesUpOnABandThatNeverComesBack() async {
+        let session = makeSession(central: AbsentCentral(), factory: TransportFactory([]))
+        do {
+            try await session.connect(candidate: band, authKey: authKey, linkLimit: .milliseconds(30))
+            XCTFail("Expected a timeout")
+        } catch {
+            XCTAssertEqual(error as? BandSessionError, .timeout)
+        }
+        let state = await session.state()
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(logLines(session), ["signIn identity=iOS result=failed reason=timeout"])
+    }
+
+    // MARK: - Band log
+
+    /// The visit does not depend on the Band's answer, as in Navil, but the owner must
+    /// see a refusal in the log before drawing conclusions from a visit that changed nothing.
+    func testLogKeepsWhatTheBandAnsweredToTheSignIn() async throws {
+        let refused = try signedInTransport(answer: Data([0x1A, 0x05, 0x8A, 0x02, 0x02, 0x08, 0x00]))
+        let accepted = try signedInTransport(answer: Data([0x1A, 0x05, 0x8A, 0x02, 0x02, 0x08, 0x01]))
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([refused, accepted]))
+
+        try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(30))
+        try await session.connect(candidate: band, authKey: authKey)
+
+        XCTAssertEqual(logLines(session), [
+            "signIn identity=android result=ok confirm=false",
+            "tx 20/0 appList",
+            "visit identity=android result=held",
+            "signIn identity=iOS result=ok confirm=true",
+        ])
+        await session.disconnect()
+    }
+
+    func testLogNamesTheReasonWhenTheDeviceProofFails() async throws {
+        let session = makeSession(
+            central: SessionCentral(), factory: TransportFactory([try signedInTransport()]),
+            proofTimeout: .milliseconds(30)
+        )
+        try await session.connect(candidate: band, authKey: authKey)
+        do {
+            _ = try await session.requestProofData()
+            XCTFail("Expected a timeout")
+        } catch {
+            XCTAssertEqual(error as? BandSessionError, .timeout)
+        }
+        XCTAssertEqual(logLines(session), [
+            "signIn identity=iOS result=ok",
+            "deviceProof result=failed reason=timeout",
+        ])
+    }
+
+    func testLogShowsTheLaunchConversationAndWhyAPacketWasRefused() async throws {
+        let package = identity.packageName
+        let changed = ThirdPartyAppIdentity(packageName: package, fingerprint: Data([0x77, 0x88]))
+        let other = ThirdPartyAppIdentity(packageName: "com.other.app", fingerprint: Data([0x99]))
+        let transport = try readyTransport()
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+        try await session.connect(candidate: band, authKey: authKey)
+        _ = try await session.requestProofData()
+        let launch = Task { try await session.launchApplication(timeout: .seconds(2)) }
+        await waitForLog(session, containing: "tx 20/0")
+        await transport.yield(plain(appList([other, identity])))
+        _ = try await launch.value
+
+        await transport.yield(plain(BandCommand(type: 20, subtype: 4, status: 2)))
+        await transport.yield(plain(ThirdPartyAppCodec.statusRequestForTesting(other)))
+        await transport.yield(plain(ThirdPartyAppCodec.statusRequestForTesting(identity)))
+        await transport.waitForSendCount(8)
+        await transport.yield(plain(ThirdPartyAppCodec.statusRequestForTesting(changed)))
+        await waitForLog(session, containing: "fingerprintMismatch")
+
+        XCTAssertEqual(logLines(session), [
+            "signIn identity=iOS result=ok",
+            "tx 20/0 appList",
+            "rx 20/0 appList apps=2",
+            "rx 20/0 app package=com.other.app shaBytes=1",
+            "rx 20/0 app package=\(package) shaBytes=3",
+            "tx 20/4 launchApp package=\(package) uri=/pages/index shaBytes=3",
+            "rx 20/4 launchApp status=2",
+            "rx 20/6 requestPhoneStatus package=com.other.app shaBytes=1",
+            "refused 20/6 reason=unexpectedPackage requestPhoneStatus package=com.other.app shaBytes=1",
+            "rx 20/6 requestPhoneStatus package=\(package) shaBytes=3",
+            "tx 20/7 phoneStatus package=\(package) connection=1 shaBytes=3",
+            "rx 20/6 requestPhoneStatus package=\(package) shaBytes=2",
+            "refused 20/6 reason=fingerprintMismatch requestPhoneStatus package=\(package) shaBytes=2",
+        ])
+        await session.disconnect()
+        XCTAssertEqual(logLines(session).last, "tx 20/7 phoneStatus package=\(package) connection=2 shaBytes=3")
+    }
+
+    /// The Band app may already be open and ask first; the proof reader ignores it, the log must not.
+    func testLogKeepsQuickAppPacketsThatArriveDuringTheDeviceProof() async throws {
+        let early = plain(ThirdPartyAppCodec.statusRequestForTesting(identity))
+        let transport = try readyTransport(beforeDeviceInfo: [early])
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+        try await session.connect(candidate: band, authKey: authKey)
+        _ = try await session.requestProofData()
+
+        XCTAssertEqual(
+            logLines(session).last,
+            "rx 20/6 requestPhoneStatus package=\(identity.packageName) shaBytes=3"
+        )
+        await session.disconnect()
+    }
+
+    private var band: BandCandidate { BandCandidate(id: UUID(), name: "Band 9", rssi: -50) }
+
+    private func plain(_ command: BandCommand) -> BandTransportMessage {
+        BandTransportMessage(channel: 1, opcode: 1, body: command.encode())
+    }
+
+    private func logLines(_ session: BandSession) -> [String] {
+        session.log.snapshot().map { "\($0.stage) \($0.detail)" }
+    }
+
+    private func waitForLog(_ session: BandSession, containing text: String) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if logLines(session).contains(where: { $0.contains(text) }) { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("Log never mentioned \(text)")
+    }
+
+    private func decrypted(_ body: Data) throws -> Data {
+        let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
+        return try SessionCrypto.cryptCTR(body, key: keys.encryptKey, cipher: SessionAESBlockCipher())
+    }
+
+    private func signInBody(_ platform: CompanionPlatform) throws -> Data {
+        let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
+        return BandCommands.authStep3(
+            encryptedNonces: SessionCrypto.hmacSHA256(message: phoneNonce + watchNonce, key: keys.encryptKey),
+            encryptedDeviceInfo: try SessionCrypto.encryptCCM(
+                BandCommands.authDeviceInfo(
+                    apiLevel: 17, phoneName: "BlueBandMap iPhone", region: "US", platform: platform
+                ),
+                key: keys.encryptKey,
+                nonce: keys.encryptNonce + Data(repeating: 0, count: 8),
+                tagLength: 4,
+                cipher: SessionAESBlockCipher()
+            )
+        ).encode()
+    }
+
+    private func validWatchHMAC() throws -> Data {
+        let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
+        return SessionCrypto.hmacSHA256(message: watchNonce + phoneNonce, key: keys.decryptKey)
+    }
+
+    /// Accepts the sign-in and then stays silent, like a Band that knows this phone as Android.
+    private func signedInTransport(
+        suspendSendNumber: Int? = nil,
+        endsAfterSends: Int? = nil,
+        failsFromSend: Int? = nil,
+        answer: Data = Data()
+    ) throws -> SessionTransport {
+        SessionTransport(
+            responses: [
+                [watchMessage(hmac: try validWatchHMAC())],
+                endsAfterSends == 2 ? [] : [BandTransportMessage(
+                    channel: 1, opcode: 1, body: Data([0x08, 0x01, 0x10, 0x1B]) + answer
+                )]
+            ],
+            suspendSendNumber: suspendSendNumber,
+            releasesSuspendedSendOnClose: true,
+            endsAfterSends: endsAfterSends,
+            failsFromSend: failsFromSend
+        )
+    }
+
     private func appList(_ identities: [ThirdPartyAppIdentity]) -> BandCommand {
         var list = ProtoWriter()
         for identity in identities {
@@ -280,7 +598,11 @@ final class BandSessionTests: XCTestCase {
         return BandCommand(type: 20, subtype: 0, bodyField: 22, body: rpk.data)
     }
 
-    private func makeSession(central: SessionCentral, factory: TransportFactory) -> BandSession {
+    private func makeSession(
+        central: any BandCentralProtocol,
+        factory: TransportFactory,
+        proofTimeout: Duration = .seconds(10)
+    ) -> BandSession {
         let cipher = SessionAESBlockCipher()
         return BandSession(
             central: central,
@@ -292,6 +614,7 @@ final class BandSessionTests: XCTestCase {
             ),
             cipher: cipher,
             trustedRPKStore: SessionTrustStore(),
+            proofTimeout: proofTimeout,
             transportFactory: { link in factory.make(link) }
         )
     }
@@ -304,14 +627,17 @@ final class BandSessionTests: XCTestCase {
         )
     }
 
-    private func readyTransport(suspendSendNumber: Int? = nil) throws -> SessionTransport {
+    private func readyTransport(
+        suspendSendNumber: Int? = nil,
+        beforeDeviceInfo: [BandTransportMessage] = []
+    ) throws -> SessionTransport {
         let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
         let hmac = SessionCrypto.hmacSHA256(message: watchNonce + phoneNonce, key: keys.decryptKey)
         return SessionTransport(
             responses: [
                 [watchMessage(hmac: hmac)],
                 [BandTransportMessage(channel: 1, opcode: 1, body: Data([0x08, 0x01, 0x10, 0x1B]))],
-                [BandTransportMessage(channel: 1, opcode: 1, body: Data([
+                beforeDeviceInfo + [BandTransportMessage(channel: 1, opcode: 1, body: Data([
                     0x08, 0x02, 0x10, 0x02, 0x22, 0x12, 0x1A, 0x10,
                     0x0A, 0x02, 0x53, 0x4E, 0x12, 0x03, 0x31, 0x2E, 0x30,
                     0x18, 0x63, 0x22, 0x03, 0x4D, 0x31, 0x30
@@ -358,6 +684,16 @@ private actor SessionCentral: BandCentralProtocol {
     func count() -> Int { connectionCount }
 }
 
+/// A Band that is out of reach: CoreBluetooth keeps such a request open until it is withdrawn.
+private struct AbsentCentral: BandCentralProtocol {
+    func scan() async -> AsyncThrowingStream<[BandCandidate], Error> { AsyncThrowingStream { $0.finish() } }
+    func stopScan() async {}
+    func connect(id: UUID) async throws -> any BandLink {
+        try await Task.sleep(for: .seconds(60))
+        return UnusedLink()
+    }
+}
+
 private final class UnusedLink: BandLink, @unchecked Sendable {
     let maximumWriteLength = 512
     func write(_ data: Data) async throws {}
@@ -370,14 +706,27 @@ private actor SessionTransport: BandTransportProtocol {
     private let continuation: AsyncThrowingStream<BandTransportMessage, Error>.Continuation
     private var responses: [[BandTransportMessage]]
     private let suspendSendNumber: Int?
+    /// Like a real link: closing it ends a write that the Band never answered.
+    private let releasesSuspendedSendOnClose: Bool
+    private let endsAfterSends: Int?
+    private let failsFromSend: Int?
     private var sendCount = 0
     private var sent: [Data] = []
     private var sendCountWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
     private var suspendedSend: CheckedContinuation<Void, Never>?
     private var isClosed = false
-    init(responses: [[BandTransportMessage]], suspendSendNumber: Int? = nil) {
+    init(
+        responses: [[BandTransportMessage]],
+        suspendSendNumber: Int? = nil,
+        releasesSuspendedSendOnClose: Bool = false,
+        endsAfterSends: Int? = nil,
+        failsFromSend: Int? = nil
+    ) {
         self.responses = responses
+        self.releasesSuspendedSendOnClose = releasesSuspendedSendOnClose
+        self.failsFromSend = failsFromSend
         self.suspendSendNumber = suspendSendNumber
+        self.endsAfterSends = endsAfterSends
         var continuation: AsyncThrowingStream<BandTransportMessage, Error>.Continuation!
         stream = AsyncThrowingStream { continuation = $0 }
         self.continuation = continuation
@@ -389,13 +738,19 @@ private actor SessionTransport: BandTransportProtocol {
         let readyWaiters = sendCountWaiters.filter { sendCount >= $0.0 }
         sendCountWaiters.removeAll { sendCount >= $0.0 }
         readyWaiters.forEach { $0.1.resume() }
+        if let failsFromSend, sendCount >= failsFromSend { throw SessionStreamError.failed }
         if !responses.isEmpty { responses.removeFirst().forEach { continuation.yield($0) } }
+        if sendCount == endsAfterSends { continuation.finish(throwing: SessionStreamError.failed) }
         if sendCount == suspendSendNumber {
             await withCheckedContinuation { suspendedSend = $0 }
         }
     }
     func incoming() async -> AsyncThrowingStream<BandTransportMessage, Error> { stream }
-    func close() async { isClosed = true; continuation.finish() }
+    func close() async {
+        isClosed = true
+        continuation.finish()
+        if releasesSuspendedSendOnClose { releaseSuspendedSend() }
+    }
     func closed() -> Bool { isClosed }
     func sentBodies() -> [Data] { sent }
     func yield(_ message: BandTransportMessage) { continuation.yield(message) }

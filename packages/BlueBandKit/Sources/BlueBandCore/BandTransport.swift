@@ -156,19 +156,26 @@ public actor BandTransport: BandTransportProtocol {
                 do {
                     try await write(SPPFrame(packetType: .ack, sequence: frame.sequence, payload: Data()))
                 } catch {
+                    // The Band may answer and hang up at once; what it said still counts.
+                    deliver(frame)
                     finishIncoming(throwing: error)
                     return
                 }
                 guard frame.payload.count >= 2 else { continue }
                 observer?("ble.receive.transport", ["ackWaitMs": .number((ProcessInfo.processInfo.systemUptime - received) * 1000),
                     "operationStartedUptime": .number(received), "wireSequence": .number(Double(frame.sequence))])
-                messageContinuation.yield(BandTransportMessage(
-                    channel: frame.payload[0] & 0x0F,
-                    opcode: frame.payload[1],
-                    body: Data(frame.payload.dropFirst(2))
-                ))
+                deliver(frame)
             }
         }
+    }
+
+    private func deliver(_ frame: SPPFrame) {
+        guard frame.payload.count >= 2 else { return }
+        messageContinuation.yield(BandTransportMessage(
+            channel: frame.payload[0] & 0x0F,
+            opcode: frame.payload[1],
+            body: Data(frame.payload.dropFirst(2))
+        ))
     }
 
     private func write(_ frame: SPPFrame) async throws {

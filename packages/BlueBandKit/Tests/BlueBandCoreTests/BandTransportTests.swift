@@ -92,6 +92,24 @@ final class BandTransportTests: XCTestCase {
         XCTAssertEqual(message, BandTransportMessage(channel: 1, opcode: 2, body: Data([0xAA, 0xBB])))
     }
 
+    /// The Band may answer and hang up at once; its last words must not vanish with the link.
+    func testIncomingDataIsDeliveredEvenWhenTheLinkEndsBeforeItsAcknowledgement() async throws {
+        let (transport, link) = try await configuredTransport()
+        await link.failWrites()
+        await link.emit(try SPPFrame(packetType: .data, sequence: 9, payload: Data([1, 1, 0xAA])).encode())
+
+        var iterator = await transport.incoming().makeAsyncIterator()
+        let message = try await iterator.next()
+
+        XCTAssertEqual(message, BandTransportMessage(channel: 1, opcode: 1, body: Data([0xAA])))
+        do {
+            _ = try await iterator.next()
+            XCTFail("Expected the stream to end with the link")
+        } catch {
+            XCTAssertEqual(error as? FakeLinkError, .gone)
+        }
+    }
+
     func testNotificationFragmentsAndCoalescedFramesAreHandledOnce() async throws {
         let (transport, link) = try await configuredTransport()
         var iterator = await transport.incoming().makeAsyncIterator()
@@ -153,6 +171,8 @@ final class BandTransportTests: XCTestCase {
     }
 }
 
+private enum FakeLinkError: Swift.Error { case gone }
+
 private actor FakeBandLink: BandLink {
     nonisolated let maximumWriteLength: Int
     private var pendingWrites: [Data] = []
@@ -163,6 +183,7 @@ private actor FakeBandLink: BandLink {
     private(set) var maximumConcurrentWrites = 0
     private var activeWrites = 0
     private let writeDelay: Duration?
+    private var writesFail = false
 
     init(maximumWriteLength: Int, writeDelay: Duration? = nil) {
         self.maximumWriteLength = maximumWriteLength
@@ -172,7 +193,9 @@ private actor FakeBandLink: BandLink {
         self.continuation = continuation
     }
 
+    func failWrites() { writesFail = true }
     func write(_ data: Data) async throws {
+        if writesFail { throw FakeLinkError.gone }
         activeWrites += 1
         maximumConcurrentWrites = max(maximumConcurrentWrites, activeWrites)
         if let writeDelay { try await Task.sleep(for: writeDelay) }

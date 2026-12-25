@@ -26,7 +26,13 @@ public struct AuthDeviceDescriptor: Equatable, Sendable {
 
 public struct AuthenticationResult: Equatable, Sendable {
     public let keys: SessionKeys
-    public init(keys: SessionKeys) { self.keys = keys }
+    /// The Band's own words about the sign-in, for the Debug log (`BandCommands.signInAnswer`).
+    public let answer: String?
+
+    public init(keys: SessionKeys, answer: String? = nil) {
+        self.keys = keys
+        self.answer = answer
+    }
 }
 
 public enum BandAuthenticationError: Swift.Error, Equatable {
@@ -35,6 +41,8 @@ public enum BandAuthenticationError: Swift.Error, Equatable {
     case hmacMismatch
     case rejected(status: UInt32)
     case disconnected
+    /// The link ended after the phone said who it is and before the Band answered.
+    case linkLost
     case timeout
 }
 
@@ -58,25 +66,37 @@ public struct BandAuthenticator: Sendable {
         self.cipher = cipher
     }
 
-    public func authenticate(authKey: AuthKey, transport: any BandTransportProtocol) async throws -> AuthenticationResult {
-        do {
-            return try await withThrowingTaskGroup(of: AuthenticationResult.self) { group in
-                group.addTask { [self] in try await runExchange(authKey: authKey, transport: transport) }
-                group.addTask { [timeout] in
-                    try await Task.sleep(for: timeout)
-                    throw BandAuthenticationError.timeout
-                }
+    public func authenticate(
+        authKey: AuthKey,
+        transport: any BandTransportProtocol,
+        platform: CompanionPlatform = .iOS
+    ) async throws -> AuthenticationResult {
+        try await withThrowingTaskGroup(of: AuthenticationResult.self) { group in
+            group.addTask { [self] in
+                try await runExchange(authKey: authKey, transport: transport, platform: platform)
+            }
+            group.addTask { [timeout] in
+                try await Task.sleep(for: timeout)
+                throw BandAuthenticationError.timeout
+            }
+            do {
                 guard let result = try await group.next() else { throw BandAuthenticationError.disconnected }
                 group.cancelAll()
                 return result
+            } catch {
+                // The group waits for the exchange before it returns, and an exchange that still
+                // waits for the Band's session reply ends only when the transport closes.
+                await transport.close()
+                throw error
             }
-        } catch {
-            await transport.close()
-            throw error
         }
     }
 
-    private func runExchange(authKey: AuthKey, transport: any BandTransportProtocol) async throws -> AuthenticationResult {
+    private func runExchange(
+        authKey: AuthKey,
+        transport: any BandTransportProtocol,
+        platform: CompanionPlatform
+    ) async throws -> AuthenticationResult {
         try await transport.configure()
         var iterator = await transport.incoming().makeAsyncIterator()
         let phoneNonce = try nonceGenerator()
@@ -90,7 +110,12 @@ public struct BandAuthenticator: Sendable {
         }
 
         let proof = SessionCrypto.hmacSHA256(message: phoneNonce + watch.nonce, key: keys.encryptKey)
-        let info = BandCommands.authDeviceInfo(apiLevel: device.apiLevel, phoneName: device.phoneName, region: device.region)
+        let info = BandCommands.authDeviceInfo(
+            apiLevel: device.apiLevel,
+            phoneName: device.phoneName,
+            region: device.region,
+            platform: platform
+        )
         let encryptedInfo = try SessionCrypto.encryptCCM(
             info,
             key: keys.encryptKey,
@@ -103,8 +128,7 @@ public struct BandAuthenticator: Sendable {
             opcode: 1,
             body: BandCommands.authStep3(encryptedNonces: proof, encryptedDeviceInfo: encryptedInfo).encode()
         )
-        try await waitForSuccess(from: &iterator)
-        return AuthenticationResult(keys: keys)
+        return AuthenticationResult(keys: keys, answer: try await waitForSuccess(from: &iterator))
     }
 
     private func nextWatchNonce(
@@ -121,17 +145,19 @@ public struct BandAuthenticator: Sendable {
 
     private func waitForSuccess(
         from iterator: inout AsyncThrowingStream<BandTransportMessage, Swift.Error>.AsyncIterator
-    ) async throws {
-        while let message = try await iterator.next() {
+    ) async throws -> String? {
+        while true {
+            let next: BandTransportMessage?
+            do { next = try await iterator.next() } catch { throw BandAuthenticationError.linkLost }
+            guard let message = next else { throw BandAuthenticationError.linkLost }
             guard message.channel == 1, message.opcode == 1,
                   let command = try? BandCommand.decode(message.body),
                   command.type == 1, command.subtype == 27 else { continue }
             if let status = try BandCommands.authStatus(command), status != 0 {
                 throw BandAuthenticationError.rejected(status: status)
             }
-            return
+            return BandCommands.signInAnswer(command)
         }
-        throw BandAuthenticationError.disconnected
     }
 
     private static func randomNonce() -> Data {

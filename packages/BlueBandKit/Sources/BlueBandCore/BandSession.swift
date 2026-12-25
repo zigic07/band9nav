@@ -22,6 +22,8 @@ public actor BandSession {
     private let expectedPackage: String
     private let proofTimeout: Duration
     private let transportFactory: BandTransportFactory
+    /// Sign-ins and quick-app packets of this app run, for the Debug log.
+    public nonisolated let log = BandLog()
     private var transport: (any BandTransportProtocol)?
     private var keys: SessionKeys?
     private var interconnect: InterconnectSession?
@@ -57,30 +59,138 @@ public actor BandSession {
 
     public func state() -> SessionState { currentState }
 
-    public func connect(candidate: BandCandidate, authKey: AuthKey) async throws {
+    /// CoreBluetooth waits for an absent Band without end; `linkLimit` bounds that wait.
+    public func connect(candidate: BandCandidate, authKey: AuthKey, linkLimit: Duration? = nil) async throws {
+        try await signIn(as: .iOS, candidate: candidate, authKey: authKey, linkLimit: linkLimit)
+    }
+
+    /// Signs in once as an Android phone, stays for `hold`, then closes the link. Band 9 firmware
+    /// 2.3.98 is reported to open an app that an iPhone installed only after such a session
+    /// (ADR 0025). The Band may hang up by itself once it knows the identity; that counts as a
+    /// visit. The caller connects again as usual afterwards.
+    public func visitAsAndroid(
+        candidate: BandCandidate,
+        authKey: AuthKey,
+        hold: Duration = .seconds(3),
+        linkLimit: Duration? = nil
+    ) async throws {
+        do {
+            try await signIn(as: .android, candidate: candidate, authKey: authKey, linkLimit: linkLimit)
+        } catch BandAuthenticationError.linkLost {
+            try Task.checkCancellation()
+            log.write("visit", "identity=android result=linkLost")
+            return
+        }
+        guard let transport, let keys else { throw BandSessionError.disconnected }
+        let cipher = cipher, log = log
+        let outcome = await withTaskGroup(of: String.self) { group in
+            group.addTask {
+                await Self.watchVisit(transport: transport, keys: keys, cipher: cipher, log: log)
+                return "linkLost"
+            }
+            group.addTask {
+                try? await Task.sleep(for: hold)
+                return "held"
+            }
+            let outcome = await group.next() ?? "held"
+            // A write that the Band never answers ends only when the transport closes.
+            await transport.close()
+            group.cancelAll()
+            return outcome
+        }
+        await disconnect()
+        try Task.checkCancellation()
+        log.write("visit", "identity=android result=\(outcome)")
+    }
+
+    /// Asks what Navil asks right after its Android sign-in (ADR 0025), and returns when the link
+    /// ends. Firmware 2.3.98 is reported not to answer 20/0 here, so nothing waits for one,
+    /// and a question that cannot be sent does not end the visit.
+    private static func watchVisit(
+        transport: any BandTransportProtocol,
+        keys: SessionKeys,
+        cipher: any AESBlockCipher,
+        log: BandLog
+    ) async {
+        for command in [ThirdPartyAppCodec.appListRequest, BandCommands.batteryRequest, BandCommands.deviceInfoRequest] {
+            try? await sendLogged(command, transport: transport, keys: keys, cipher: cipher, log: log)
+        }
+        do {
+            for try await message in await transport.incoming() {
+                guard let plaintext = try? plaintext(of: message, keys: keys, cipher: cipher),
+                      let command = try? BandCommand.decode(plaintext) else { continue }
+                log.received(command)
+            }
+        } catch {}
+    }
+
+    private static func plaintext(
+        of message: BandTransportMessage,
+        keys: SessionKeys,
+        cipher: any AESBlockCipher
+    ) throws -> Data? {
+        guard message.channel == 1 else { return nil }
+        switch message.opcode {
+        case 1: return message.body
+        case 2: return try SessionCrypto.cryptCTR(message.body, key: keys.decryptKey, cipher: cipher)
+        default: return nil
+        }
+    }
+
+    private func signIn(
+        as platform: CompanionPlatform,
+        candidate: BandCandidate,
+        authKey: AuthKey,
+        linkLimit: Duration?
+    ) async throws {
         guard transport == nil else { throw BandSessionError.alreadyConnected }
         currentState = .connecting
         do {
             for attempt in 0..<2 {
-                let link = try await central.connect(id: candidate.id)
+                let link = try await openLink(id: candidate.id, limit: linkLimit)
                 currentState = .configuringSpp
                 let candidateTransport = transportFactory(link)
                 if let measured = candidateTransport as? BandTransport { await measured.setPerformanceObserver(performanceObserver) }
                 do {
                     currentState = .authenticating
-                    let result = try await authenticator.authenticate(authKey: authKey, transport: candidateTransport)
+                    let result = try await authenticator.authenticate(
+                        authKey: authKey, transport: candidateTransport, platform: platform
+                    )
                     transport = candidateTransport
                     keys = result.keys
                     currentState = .readingDeviceProof
+                    log.signIn(platform, answer: result.answer)
                     return
                 } catch BandAuthenticationError.hmacMismatch where attempt == 0 {
+                    log.signIn(platform, error: BandAuthenticationError.hmacMismatch)
                     continue
                 }
             }
             throw BandAuthenticationError.hmacMismatch
         } catch {
             currentState = .idle
+            log.signIn(platform, error: error)
             throw error
+        }
+    }
+
+    private func openLink(id: UUID, limit: Duration?) async throws -> any BandLink {
+        guard let limit else { return try await central.connect(id: id) }
+        let connecting = Task { [central] in try await central.connect(id: id) }
+        let timer = Task {
+            try await Task.sleep(for: limit)
+            connecting.cancel()
+        }
+        defer { timer.cancel() }
+        do {
+            return try await withTaskCancellationHandler {
+                try await connecting.value
+            } onCancel: {
+                connecting.cancel()
+            }
+        } catch is CancellationError {
+            try Task.checkCancellation()
+            throw BandSessionError.timeout
         }
     }
 
@@ -89,8 +199,10 @@ public actor BandSession {
         currentState = .readingDeviceProof
         do {
             let snapshot = try await withThrowingTaskGroup(of: BandSnapshot.self) { group in
-                let cipher = cipher
-                group.addTask { try await Self.readProofData(transport: transport, keys: keys, cipher: cipher) }
+                let cipher = cipher, log = log
+                group.addTask {
+                    try await Self.readProofData(transport: transport, keys: keys, cipher: cipher, log: log)
+                }
                 group.addTask { [proofTimeout] in
                     try await Task.sleep(for: proofTimeout)
                     throw BandSessionError.timeout
@@ -103,6 +215,7 @@ public actor BandSession {
             currentState = .waitingForRpk
             return snapshot
         } catch {
+            log.write("deviceProof", "result=failed reason=\(BandLog.reason(error))")
             await clearAndClose(transport)
             throw error
         }
@@ -176,8 +289,24 @@ public actor BandSession {
         transport: any BandTransportProtocol,
         keys: SessionKeys
     ) async throws {
-        let encrypted = try SessionCrypto.cryptCTR(command.encode(), key: keys.encryptKey, cipher: cipher)
-        try await transport.send(channel: 1, opcode: 2, body: encrypted)
+        try await Self.sendLogged(command, transport: transport, keys: keys, cipher: cipher, log: log)
+    }
+
+    private static func sendLogged(
+        _ command: BandCommand,
+        transport: any BandTransportProtocol,
+        keys: SessionKeys,
+        cipher: any AESBlockCipher,
+        log: BandLog
+    ) async throws {
+        do {
+            let encrypted = try SessionCrypto.cryptCTR(command.encode(), key: keys.encryptKey, cipher: cipher)
+            try await transport.send(channel: 1, opcode: 2, body: encrypted)
+            log.sent(command)
+        } catch {
+            log.failed(command, error: error)
+            throw error
+        }
     }
 
     public func disconnect() async {
@@ -198,36 +327,32 @@ public actor BandSession {
 
     private func startInterconnect(transport: any BandTransportProtocol, keys: SessionKeys) {
         guard interconnect == nil else { return }
-        let cipher = cipher
+        let cipher = cipher, log = log
         let session = InterconnectSession(
             expectedPackage: expectedPackage,
             trustedRPKStore: trustedRPKStore,
             performanceObserver: performanceObserver
         ) { command in
-            let encrypted = try SessionCrypto.cryptCTR(command.encode(), key: keys.encryptKey, cipher: cipher)
-            try await transport.send(channel: 1, opcode: 2, body: encrypted)
+            try await Self.sendLogged(command, transport: transport, keys: keys, cipher: cipher, log: log)
         }
         interconnect = session
-        receiverTask = Task { [weak self, transport, keys, session, cipher] in
+        receiverTask = Task { [weak self, transport, keys, session, cipher, log] in
             let incoming = await transport.incoming()
             do {
                 for try await message in incoming {
-                    guard !Task.isCancelled, message.channel == 1 else { continue }
-                    let plaintext: Data
-                    switch message.opcode {
-                    case 1: plaintext = message.body
-                    case 2: plaintext = try SessionCrypto.cryptCTR(message.body, key: keys.decryptKey, cipher: cipher)
-                    default: continue
-                    }
+                    guard !Task.isCancelled,
+                          let plaintext = try Self.plaintext(of: message, keys: keys, cipher: cipher) else { continue }
                     guard let command = try? BandCommand.decode(plaintext), command.type == 20 else { continue }
+                    log.received(command)
                     if command.subtype == 0 {
-                        if let entries = try? ThirdPartyAppCodec.decodeAppList(command) {
-                            await self?.receivedAppList(entries)
-                        }
+                        do { await self?.receivedAppList(try ThirdPartyAppCodec.decodeAppList(command)) }
+                        catch { log.refused(command, error: error) }
                         continue
                     }
-                    guard let packet = try? ThirdPartyAppCodec.decode(command) else { continue }
+                    // Only 20/6 and 20/9 need an answer; the log line above is all other subtypes get.
+                    guard command.subtype == 6 || command.subtype == 9 else { continue }
                     do {
+                        let packet = try ThirdPartyAppCodec.decode(command)
                         try await session.receive(packet)
                         if case let .statusRequest(identity) = packet {
                             await self?.markApplicationReady(identity: identity, for: session)
@@ -235,7 +360,7 @@ public actor BandSession {
                     } catch {
                         // Reject malformed, unexpected, or untrusted app packets without
                         // surrendering the authenticated Band transport.
-                        continue
+                        log.refused(command, error: error)
                     }
                 }
             } catch {}
@@ -256,6 +381,7 @@ public actor BandSession {
         transport activeTransport: any BandTransportProtocol
     ) async {
         guard interconnect === session else { return }
+        log.write("link", "result=lost")
         appListContinuation?.finish()
         appListContinuation = nil
         installedAppIdentity = nil
@@ -283,7 +409,8 @@ public actor BandSession {
     private static func readProofData(
         transport: any BandTransportProtocol,
         keys: SessionKeys,
-        cipher: any AESBlockCipher
+        cipher: any AESBlockCipher,
+        log: BandLog
     ) async throws -> BandSnapshot {
         var iterator = await transport.incoming().makeAsyncIterator()
         for command in [BandCommands.deviceInfoRequest, BandCommands.deviceStateRequest, BandCommands.batteryRequest] {
@@ -294,14 +421,10 @@ public actor BandSession {
         var hasInfo = false
         var hasBattery = false
         while let message = try await iterator.next() {
-            guard message.channel == 1 else { continue }
-            let plaintext: Data
-            switch message.opcode {
-            case 1: plaintext = message.body
-            case 2: plaintext = try SessionCrypto.cryptCTR(message.body, key: keys.decryptKey, cipher: cipher)
-            default: continue
-            }
-            guard let command = try? BandCommand.decode(plaintext), command.type == 2 else { continue }
+            guard let plaintext = try plaintext(of: message, keys: keys, cipher: cipher),
+                  let command = try? BandCommand.decode(plaintext) else { continue }
+            log.received(command)
+            guard command.type == 2 else { continue }
             if let status = command.status, status != 0 { throw BandSessionError.rejected(status: status) }
             switch command.subtype {
             case 1:
