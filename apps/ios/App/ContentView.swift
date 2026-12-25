@@ -10,15 +10,14 @@ struct ContentView: View {
     @State private var isConfigPresented = false
     @State private var isBandPickerPresented = false
     @State private var isPlaceSearchPresented = false
-    @State private var isDebugExportPresented = false
-    @State private var isTraceExportPresented = false
-    @State private var traceData = Data()
-    @State private var traceExportError: String?
+    @State private var isExportPresented = false
+    @State private var exportedFile: ExportedFile?
+    @State private var exportError: String?
     @State private var isPreparingTrace = false
 
     var body: some View {
         NavigationStack {
-            traceExportForm
+            exportForm
             .navigationTitle(BlueBandProduct.displayName)
             .toolbar {
                 if model.isNavigationRunning {
@@ -36,32 +35,30 @@ struct ContentView: View {
                 model.applicationStateChanged(phase == .active ? "active" : phase == .background ? "background" : "inactive")
             }
             .onChange(of: model.preparedTraceID) { _, id in
-                guard id != nil, let data = model.preparedPerformanceTrace else { return }
-                traceData = data
-                isTraceExportPresented = true
+                // While another file is being saved, the "Lưu kết quả test" button still offers this one.
+                guard id != nil, !isExportPresented, let data = model.preparedPerformanceTrace else { return }
+                present(.trace(data))
             }
         }
     }
 
-    private var debugExportForm: some View {
+    /// One dialog for both files: SwiftUI does not support two chained `fileExporter` modifiers.
+    private var exportForm: some View {
         mainForm.fileExporter(
-            isPresented: $isDebugExportPresented,
-            document: NavigationDebugDocument(text: model.navigationDebugExport),
-            contentType: UTType.plainText,
-            defaultFilename: "BlueBandMap-navigation-debug.txt"
-        ) { (_: Result<URL, Swift.Error>) in }
+            isPresented: $isExportPresented,
+            document: exportedFile,
+            contentType: exportedFile?.contentType ?? UTType.plainText,
+            defaultFilename: exportedFile?.name
+        ) { (result: Result<URL, Swift.Error>) in
+            if case .failure(_) = result { exportError = "Không lưu được file. Hãy thử export lại." }
+            exportedFile = nil
+        }
     }
 
-    private var traceExportForm: some View {
-        debugExportForm.fileExporter(
-            isPresented: $isTraceExportPresented,
-            document: PerformanceTraceDocument(data: traceData),
-            contentType: UTType.performanceTrace,
-            defaultFilename: "navigation.jsonl"
-        ) { (result: Result<URL, Swift.Error>) in
-            if case .failure(_) = result { traceExportError = "Không lưu được trace. Hãy thử export lại." }
-            traceData = Data()
-        }
+    private func present(_ file: ExportedFile) {
+        exportError = nil
+        exportedFile = file
+        isExportPresented = true
     }
 
     private var mainForm: some View {
@@ -236,31 +233,29 @@ struct ContentView: View {
             Text(model.automaticTestStatus).font(.caption)
         }
         if let data = model.preparedPerformanceTrace {
-            Button("Lưu kết quả test (.jsonl)") {
-                traceData = data; isTraceExportPresented = true
-            }
+            Button("Lưu kết quả test (.jsonl)") { present(.trace(data)) }
         }
         Toggle("Đo hiệu năng", isOn: $model.performanceEnabled).disabled(navigationIsActive)
         Toggle("Hiện số khung khi quay video", isOn: $model.performanceVisualMarker).disabled(navigationIsActive)
         MeasurementControls(model: model, navigationIsActive: navigationIsActive)
         Menu {
-            Button("Log tóm tắt (.txt)") { isDebugExportPresented = true }
+            Button("Log tóm tắt (.txt)") { present(.debugLog(model.navigationDebugExport)) }
                 .disabled(model.navigationDebugEntries.isEmpty && model.bandLog.isEmpty)
             Button("Performance trace (.jsonl)") {
                 isPreparingTrace = true
                 Task {
                     do {
-                        traceData = try await model.performanceTrace.export()
-                        if traceData.isEmpty { traceExportError = "Chưa có phiên đo được lưu." }
-                        else { traceExportError = nil; isTraceExportPresented = true }
-                    } catch { traceExportError = "Không đọc được trace đầy đủ. Không dùng log này để kết luận đạt." }
+                        let data = try await model.performanceTrace.export()
+                        if data.isEmpty { exportError = "Chưa có phiên đo được lưu." }
+                        else { present(.trace(data)) }
+                    } catch { exportError = "Không đọc được trace đầy đủ. Không dùng log này để kết luận đạt." }
                     isPreparingTrace = false
                 }
             }
         } label: { Label("Export debug log", systemImage: "square.and.arrow.up") }
             .disabled(isPreparingTrace)
         if isPreparingTrace { ProgressView("Đang chuẩn bị trace…") }
-        if let traceExportError { Text(traceExportError).foregroundStyle(.red) }
+        if let exportError { Text(exportError).foregroundStyle(.red) }
     }
 
     private var instructionLabel: String {
@@ -325,28 +320,37 @@ struct CorridorPreviewView: View {
     }
 }
 
-private struct NavigationDebugDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.plainText]
-    let text: String
-
-    init(text: String) { self.text = text }
-    init(configuration: ReadConfiguration) throws {
-        text = configuration.file.regularFileContents.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(text.utf8))
-    }
-}
-
 private extension UTType {
     static let performanceTrace = UTType(filenameExtension: "jsonl", conformingTo: .plainText) ?? .plainText
 }
 
-private struct PerformanceTraceDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.performanceTrace]
+private struct ExportedFile: FileDocument {
+    static let readableContentTypes: [UTType] = [.plainText, .performanceTrace]
     let data: Data
-    init(data: Data) { self.data = data }
-    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+    let contentType: UTType
+    let name: String
+
+    static func debugLog(_ text: String) -> ExportedFile {
+        ExportedFile(data: Data(text.utf8), contentType: .plainText, name: "BlueBandMap-navigation-debug.txt")
+    }
+
+    static func trace(_ data: Data) -> ExportedFile {
+        ExportedFile(data: data, contentType: .performanceTrace, name: "navigation.jsonl")
+    }
+
+    private init(data: Data, contentType: UTType, name: String) {
+        self.data = data
+        self.contentType = contentType
+        self.name = name
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.init(
+            data: configuration.file.regularFileContents ?? Data(),
+            contentType: configuration.contentType,
+            name: configuration.file.filename ?? "export"
+        )
+    }
+
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }

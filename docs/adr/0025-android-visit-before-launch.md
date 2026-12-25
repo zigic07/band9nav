@@ -18,7 +18,7 @@ One observation is unexplained: G Navigation opens its own app on the same Band 
 Add the button "Kích hoạt app trên vòng". It runs only when the owner taps it:
 
 1. Close the current session.
-2. Connect and sign in with `device_type = 0`. Send 20/0, 2/1 and 2/2 like Navil, without waiting for answers. Stay 3 s, or until the link ends; a question that cannot be sent does not shorten the stay. A link that ends after 1/27 was sent and before its answer also counts as a visit. What the Band answers (`confirm_result` or `error_code`) goes to the log and does not end the visit, because Navil does not look at it either.
+2. Connect and sign in with `device_type = 0`. Send 20/0, 2/1 and 2/2 like Navil, without waiting for answers. Stay 3 s, or until the link ends; a question that cannot be sent does not shorten the stay. A Band that hangs up or stays silent after 1/27 was sent and before it is answered also counts as visited. What the Band answers (`confirm_result` or `error_code`) goes to the log and does not end the visit, because Navil does not look at it either.
 3. Connect as usual with `device_type = 1` and read the device proof. Try this twice, so that an Android sign-in is not the last one the Band saw.
 4. Wait 1 s, open BlueBandMap as in ADR 0024 and wait up to 8 s for its 20/6.
 
@@ -26,7 +26,7 @@ Every connection attempt in this sequence is limited to 20 s, because CoreBlueto
 
 It is not automatic, because its effect on the pairing with Mi Fitness is unknown.
 
-An ordinary connection sends the same bytes as before. The visit changes one plaintext byte of 1/27.
+An ordinary connection sends the same bytes as before, with one addition: a 20/6 that arrives while the device proof is still being read is now answered with the usual 20/7 right after it. The Band sends that 20/6 at connect time when BlueBandMap is already open, and may not repeat it. The visit changes one plaintext byte of 1/27.
 
 ## Vectors
 
@@ -49,12 +49,19 @@ Export the Debug log after each case. Its "bandLog" lines show the sign-ins and 
 6. Tap "Ngắt kết nối" while the activation runs. The phone stays disconnected, and the next connection signs in as iOS.
 7. Disconnect and open Mi Fitness. It still syncs with the Band without pairing again.
 8. Tap "Kích hoạt app trên vòng" and take the Band out of range at once. The phone gives up after about a minute and says "Chưa nối lại được với vòng sau khi kích hoạt". With the Band back in range, "Kết nối" works.
+9. Leave BlueBandMap open on the Band, tap "Ngắt kết nối" and connect again. The phone shows "Đã xác thực".
 
-If case 3 fails, the Android lines of the log tell what it proves:
+If case 3 fails, read the log in this order:
 
-- `signIn identity=android result=ok confirm=true`: the Band accepted the Android identity, so the identity is probably not the cause.
-- `signIn identity=android result=ok` without `confirm`, or `reason=linkLost` while the Band was near: the Band received the identity but did not say whether it accepts it. This is weak evidence only. Compare it with the `identity=iOS` line of the same log.
-- `confirm=false`, `errorCode`, or `result=failed` with another reason: the Band did not take the Android identity, so the case proves nothing about it.
+1. No `tx 20/4` after the `visit` line: BlueBandMap was not opened again. `launch result=notInstalled`, `launch result=noAnswer` or the failed `signIn` line gives the reason.
+2. `rx 1/26` or `rx 1/27`: another app on the iPhone, such as Mi Fitness, signed in over this session. Close it completely and repeat the case.
+3. `rx 20/6` with another package: the Band opened that app instead.
+
+Then the Android lines tell what the case proves:
+
+- `confirm=true`, or `answered=` with at least one packet type in the `visit` line: the Band accepted the Android sign-in, so the identity is probably not the cause.
+- `result=ok` without `confirm` and with `answered=none`, `linkLost` while the Band was near, or `unanswered`: the Band received the identity but did not say whether it accepts it. This is weak evidence only. Compare it with the `identity=iOS` line of the same log.
+- `confirm=false`, `errorCode`, or `result=failed` with another reason: the Band did not take the Android identity, so the case proves nothing about it. `unreachable` means that there was no Bluetooth link within 20 s; `timeout` means that the Band did not answer before the identity was sent, for example because another app held its session.
 
 ## Unknowns
 

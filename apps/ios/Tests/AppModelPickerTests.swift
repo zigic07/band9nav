@@ -1277,6 +1277,7 @@ final class AppModelPickerTests: XCTestCase {
         XCTAssertEqual(identities, [.iOS, .android, .iOS])
         XCTAssertNotEqual(model.sessionState, .idle)
         XCTAssertTrue(model.errorMessage?.contains("Android") == true, model.errorMessage ?? "nil")
+        XCTAssertTrue(model.errorMessage?.contains("Debug log") == true, model.errorMessage ?? "nil")
         await model.disconnect()
     }
 
@@ -1327,7 +1328,35 @@ final class AppModelPickerTests: XCTestCase {
 
         XCTAssertEqual(model.sessionState, .waitingForRpk)
         XCTAssertTrue(model.errorMessage?.contains("Debug log") == true, model.errorMessage ?? "nil")
+
+        model.consume(.connected)
+        XCTAssertNil(model.errorMessage, "the app answered after all")
         await model.disconnect()
+    }
+
+    func testActivationSaysThatTheLinkWasLostWhenTheBandHangsUpAfterTheLaunch() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], appAnswers: false, hangsUpAfterLaunch: 2)
+        let model = try makeActivationModel(link)
+        defer { Task { await model.disconnect() } }
+        await model.connect(to: candidate)
+        let started = ContinuousClock.now
+
+        await model.activateBandApplication()
+
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3), "nothing can answer on a lost link")
+        XCTAssertEqual(model.rpkState, .locked)
+        XCTAssertTrue(model.errorMessage?.contains("Mất kết nối") == true, model.errorMessage ?? "nil")
+        await model.disconnect()
+    }
+
+    func testConnectingExplainsABandThatStaysSilentAfterTheSignIn() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], silentSignIns: [1])
+        let model = try makeActivationModel(link)
+
+        await model.connect(to: candidate)
+
+        XCTAssertEqual(model.sessionState, .idle)
+        XCTAssertTrue(model.errorMessage?.contains("thời gian chờ") == true, model.errorMessage ?? "nil")
     }
 
     func testDisconnectingDuringActivationStaysDisconnected() async throws {
@@ -1940,21 +1969,29 @@ private actor LaunchBandScript {
     private let installed: [ThirdPartyAppIdentity]
     /// Numbers, from 1, of the sign-ins that the Band answers with an error status.
     private let refusedSignIns: Set<Int>
+    /// Numbers, from 1, of the sign-ins that the Band never answers.
+    private let silentSignIns: Set<Int>
     /// Number of the sign-in after which the Band no longer answers any write.
     private let stalledConnection: Int?
     private let appAnswers: Bool
+    /// Number of the launch after which the Band ends the link.
+    private let hangsUpAfterLaunch: Int?
     private let keys: SessionKeys
 
     init(
         installed: [ThirdPartyAppIdentity],
         refusedSignIns: Set<Int> = [],
+        silentSignIns: Set<Int> = [],
         stalledConnection: Int? = nil,
-        appAnswers: Bool = true
+        appAnswers: Bool = true,
+        hangsUpAfterLaunch: Int? = nil
     ) {
         self.installed = installed
         self.refusedSignIns = refusedSignIns
+        self.silentSignIns = silentSignIns
         self.stalledConnection = stalledConnection
         self.appAnswers = appAnswers
+        self.hangsUpAfterLaunch = hangsUpAfterLaunch
         keys = try! SessionCrypto.derive(
             authKey: try! AuthKey(bytes: Data((0x00..<0x10).map(UInt8.init))),
             phoneNonce: Self.phoneNonce, watchNonce: Self.watchNonce
@@ -1964,6 +2001,12 @@ private actor LaunchBandScript {
     func stallsWrite() -> Bool {
         guard identities.count == stalledConnection else { return false }
         stalledWrites += 1
+        return true
+    }
+
+    func hangsUp() -> Bool {
+        guard launchCount == hangsUpAfterLaunch else { return false }
+        launchCount += 1 // Once only.
         return true
     }
 
@@ -1981,6 +2024,7 @@ private actor LaunchBandScript {
                 return [BandCommand(type: 1, subtype: 27, status: 9).encode()]
             }
             identities.append(platform)
+            if silentSignIns.contains(identities.count) { return [] }
             return [BandCommand(type: 1, subtype: 27, status: refusedSignIns.contains(identities.count) ? 3 : nil).encode()]
         case (2, 2):
             return [Data([0x08, 0x02, 0x10, 0x02, 0x22, 0x02, 0x1A, 0x00])]
@@ -2036,6 +2080,7 @@ private actor ScriptedBandTransport: BandTransportProtocol {
         for reply in try await script.replies(opcode: opcode, body: body) {
             continuation.yield(BandTransportMessage(channel: 1, opcode: 1, body: reply))
         }
+        if await script.hangsUp() { continuation.finish() }
     }
     func incoming() async -> AsyncThrowingStream<BandTransportMessage, Swift.Error> { stream }
     func close() async {

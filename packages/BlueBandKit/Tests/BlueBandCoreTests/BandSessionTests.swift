@@ -168,6 +168,7 @@ final class BandSessionTests: XCTestCase {
 
         let result = try await launch.value
         XCTAssertEqual(result, .notInstalled)
+        XCTAssertEqual(logLines(session).last, "launch result=notInstalled")
         let sendCount = await transport.sentBodies().count
         XCTAssertEqual(sendCount, 6)
         await session.disconnect()
@@ -182,6 +183,7 @@ final class BandSessionTests: XCTestCase {
         let result = try await session.launchApplication(timeout: .milliseconds(50))
 
         XCTAssertEqual(result, .noAnswer)
+        XCTAssertEqual(logLines(session).last, "launch result=noAnswer")
         await session.disconnect()
     }
 
@@ -291,7 +293,7 @@ final class BandSessionTests: XCTestCase {
         XCTAssertEqual(logLines(session), [
             "signIn identity=android result=ok",
             "tx 20/0 appList",
-            "visit identity=android result=held",
+            "visit identity=android result=held answered=none",
         ])
 
         try await session.connect(candidate: band, authKey: authKey)
@@ -314,7 +316,48 @@ final class BandSessionTests: XCTestCase {
             let state = await session.state()
             XCTAssertTrue(closed)
             XCTAssertEqual(state, .idle)
-            XCTAssertEqual(logLines(session).last, "visit identity=android result=linkLost")
+            XCTAssertEqual(
+                logLines(session).last,
+                "visit identity=android result=linkLost" + (lastSend == 2 ? "" : " answered=none")
+            )
+        }
+    }
+
+    func testAndroidVisitCountsWhenTheBandStaysSilentAboutTheIdentity() async throws {
+        let transport = SessionTransport(responses: [[watchMessage(hmac: try validWatchHMAC())]])
+        let session = makeSession(
+            central: SessionCentral(), factory: TransportFactory([transport]), signInTimeout: .milliseconds(300)
+        )
+
+        try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .seconds(30))
+
+        let closed = await transport.closed()
+        XCTAssertTrue(closed)
+        XCTAssertEqual(logLines(session), [
+            "signIn identity=android result=failed reason=unanswered",
+            "visit identity=android result=unanswered",
+        ])
+    }
+
+    /// Encrypted answers prove that the Band took the identity even when it does not say so.
+    func testAndroidVisitTellsWhichQuestionsTheBandAnswered() async throws {
+        let battery = BandCommand(type: 2, subtype: 1).encode(), info = BandCommand(type: 2, subtype: 2).encode()
+        for endsByItself in [false, true] {
+            let transport = SessionTransport(responses: [
+                [watchMessage(hmac: try validWatchHMAC())],
+                [BandTransportMessage(channel: 1, opcode: 1, body: Data([0x08, 0x01, 0x10, 0x1B]))],
+                [],
+                [try encrypted(battery), try encrypted(battery), try encrypted(BandCommand(type: 8, subtype: 5).encode())],
+                [try encrypted(info)],
+            ], endsAfterSends: endsByItself ? 5 : nil)
+            let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+
+            try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(200))
+
+            XCTAssertEqual(
+                logLines(session).last,
+                "visit identity=android result=\(endsByItself ? "linkLost" : "held") answered=2/1,2/2"
+            )
         }
     }
 
@@ -331,7 +374,7 @@ final class BandSessionTests: XCTestCase {
         XCTAssertEqual(logLines(session), [
             "signIn identity=android result=ok",
             "failed 20/0 reason=failed appList",
-            "visit identity=android result=held",
+            "visit identity=android result=held answered=none",
         ])
         let closed = await transport.closed()
         XCTAssertTrue(closed)
@@ -350,7 +393,7 @@ final class BandSessionTests: XCTestCase {
 
         await transport.releaseSuspendedSend()
         try await visit.value
-        XCTAssertEqual(logLines(session).last, "visit identity=android result=held")
+        XCTAssertEqual(logLines(session).last, "visit identity=android result=held answered=none")
     }
 
     func testAndroidVisitReportsARefusedSignIn() async throws {
@@ -416,13 +459,13 @@ final class BandSessionTests: XCTestCase {
         let session = makeSession(central: AbsentCentral(), factory: TransportFactory([]))
         do {
             try await session.connect(candidate: band, authKey: authKey, linkLimit: .milliseconds(30))
-            XCTFail("Expected a timeout")
+            XCTFail("Expected the limit to end the attempt")
         } catch {
-            XCTAssertEqual(error as? BandSessionError, .timeout)
+            XCTAssertEqual(error as? BandSessionError, .unreachable)
         }
         let state = await session.state()
         XCTAssertEqual(state, .idle)
-        XCTAssertEqual(logLines(session), ["signIn identity=iOS result=failed reason=timeout"])
+        XCTAssertEqual(logLines(session), ["signIn identity=iOS result=failed reason=unreachable"])
     }
 
     // MARK: - Band log
@@ -440,7 +483,7 @@ final class BandSessionTests: XCTestCase {
         XCTAssertEqual(logLines(session), [
             "signIn identity=android result=ok confirm=false",
             "tx 20/0 appList",
-            "visit identity=android result=held",
+            "visit identity=android result=held answered=none",
             "signIn identity=iOS result=ok confirm=true",
         ])
         await session.disconnect()
@@ -504,17 +547,71 @@ final class BandSessionTests: XCTestCase {
     }
 
     /// The Band app may already be open and ask first; the proof reader ignores it, the log must not.
-    func testLogKeepsQuickAppPacketsThatArriveDuringTheDeviceProof() async throws {
+    /// A Band asks for an app that is already open as soon as the phone has signed in, and does not
+    /// ask again when the phone opens the app.
+    func testAppThatIsAlreadyOpenIsAnsweredWhenItAsksDuringTheDeviceProof() async throws {
         let early = plain(ThirdPartyAppCodec.statusRequestForTesting(identity))
         let transport = try readyTransport(beforeDeviceInfo: [early])
         let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
         try await session.connect(candidate: band, authKey: authKey)
         _ = try await session.requestProofData()
 
-        XCTAssertEqual(
-            logLines(session).last,
-            "rx 20/6 requestPhoneStatus package=\(identity.packageName) shaBytes=3"
+        guard await waitForLog(session, containing: "tx 20/7") else { return await session.disconnect() }
+        XCTAssertEqual(logLines(session).suffix(2), [
+            "rx 20/6 requestPhoneStatus package=\(identity.packageName) shaBytes=3",
+            "tx 20/7 phoneStatus package=\(identity.packageName) connection=1 shaBytes=3",
+        ])
+        var events = await session.interconnectEvents().makeAsyncIterator()
+        let first = await events.next()
+        let state = await session.state()
+        XCTAssertEqual(first, .connected)
+        XCTAssertEqual(state, .applicationReady)
+        await session.disconnect()
+    }
+
+    func testDeviceProofLimitEndsAWriteTheBandNeverAnswers() async throws {
+        let transport = try readyTransport(suspendSendNumber: 3, releasesSuspendedSendOnClose: true)
+        let session = makeSession(
+            central: SessionCentral(), factory: TransportFactory([transport]), proofTimeout: .milliseconds(50)
         )
+        try await session.connect(candidate: band, authKey: authKey)
+        let ended = expectation(description: "device proof ended")
+        let proof = Task {
+            defer { ended.fulfill() }
+            do {
+                _ = try await session.requestProofData()
+                XCTFail("Expected the limit to end the device proof")
+            } catch {
+                XCTAssertEqual(error as? BandSessionError, .timeout)
+            }
+        }
+
+        await fulfillment(of: [ended], timeout: 2)
+        await transport.releaseSuspendedSend()
+        await proof.value
+    }
+
+    /// Apps on one iPhone share the Bluetooth link, so the answers to another app's sign-in arrive
+    /// here too. That sign-in replaces ours.
+    func testLogShowsThatAnotherAppSignsInOnTheSameLink() async throws {
+        let foreign = watchMessage(hmac: Data(repeating: 0xAB, count: 32))
+        let visit = try signedInTransport()
+        let ordinary = try readyTransport()
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([visit, ordinary]))
+        let visiting = Task {
+            try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(200))
+        }
+        await waitForLog(session, containing: "tx 20/0")
+        await visit.yield(foreign)
+        try await visiting.value
+        XCTAssertEqual(logLines(session).suffix(2), [
+            "rx 1/26 signInAnswer", "visit identity=android result=held answered=none",
+        ])
+
+        try await session.connect(candidate: band, authKey: authKey)
+        _ = try await session.requestProofData()
+        await ordinary.yield(foreign)
+        await waitForLog(session, containing: "rx 1/26", count: 2)
         await session.disconnect()
     }
 
@@ -528,18 +625,28 @@ final class BandSessionTests: XCTestCase {
         session.log.snapshot().map { "\($0.stage) \($0.detail)" }
     }
 
-    private func waitForLog(_ session: BandSession, containing text: String) async {
+    @discardableResult
+    private func waitForLog(_ session: BandSession, containing text: String, count: Int = 1) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline {
-            if logLines(session).contains(where: { $0.contains(text) }) { return }
+            if logLines(session).filter({ $0.contains(text) }).count >= count { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }
         XCTFail("Log never mentioned \(text)")
+        return false
     }
 
     private func decrypted(_ body: Data) throws -> Data {
         let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
         return try SessionCrypto.cryptCTR(body, key: keys.encryptKey, cipher: SessionAESBlockCipher())
+    }
+
+    private func encrypted(_ body: Data) throws -> BandTransportMessage {
+        let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
+        return BandTransportMessage(
+            channel: 1, opcode: 2,
+            body: try SessionCrypto.cryptCTR(body, key: keys.decryptKey, cipher: SessionAESBlockCipher())
+        )
     }
 
     private func signInBody(_ platform: CompanionPlatform) throws -> Data {
@@ -601,13 +708,14 @@ final class BandSessionTests: XCTestCase {
     private func makeSession(
         central: any BandCentralProtocol,
         factory: TransportFactory,
-        proofTimeout: Duration = .seconds(10)
+        proofTimeout: Duration = .seconds(10),
+        signInTimeout: Duration = .seconds(1)
     ) -> BandSession {
         let cipher = SessionAESBlockCipher()
         return BandSession(
             central: central,
             authenticator: BandAuthenticator(
-                timeout: .seconds(1),
+                timeout: signInTimeout,
                 nonceGenerator: { self.phoneNonce },
                 device: AuthDeviceDescriptor(apiLevel: 17, phoneName: "BlueBandMap iPhone", region: "US"),
                 cipher: cipher
@@ -629,6 +737,7 @@ final class BandSessionTests: XCTestCase {
 
     private func readyTransport(
         suspendSendNumber: Int? = nil,
+        releasesSuspendedSendOnClose: Bool = false,
         beforeDeviceInfo: [BandTransportMessage] = []
     ) throws -> SessionTransport {
         let keys = try SessionCrypto.derive(authKey: authKey, phoneNonce: phoneNonce, watchNonce: watchNonce)
@@ -648,7 +757,8 @@ final class BandSessionTests: XCTestCase {
                     0x12, 0x06, 0x0A, 0x04, 0x08, 0x57, 0x10, 0x02
                 ]))]
             ],
-            suspendSendNumber: suspendSendNumber
+            suspendSendNumber: suspendSendNumber,
+            releasesSuspendedSendOnClose: releasesSuspendedSendOnClose
         )
     }
 }

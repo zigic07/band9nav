@@ -107,6 +107,45 @@ final class BandAuthenticatorTests: XCTestCase {
         }
     }
 
+    func testSilenceAfterTheIdentityIsToldApartFromSilenceBeforeIt() async throws {
+        let cases: [(answersNonce: Bool, expected: BandAuthenticationError)] = [(false, .timeout), (true, .unanswered)]
+        for (answersNonce, expected) in cases {
+            let transport = ScriptedAuthTransport(
+                responsesBySend: answersNonce ? [[watchNonceMessage(hmac: try validWatchHMAC())]] : []
+            )
+            do {
+                _ = try await subject(timeout: .milliseconds(300)).authenticate(authKey: authKey, transport: transport)
+                XCTFail("Expected the limit to end the sign-in")
+            } catch {
+                XCTAssertEqual(error as? BandAuthenticationError, expected)
+            }
+            let closed = await transport.isClosed
+            XCTAssertTrue(closed)
+        }
+    }
+
+    func testCancellingASignInIsNotReportedAsALostLink() async throws {
+        for answersNonce in [false, true] {
+            let transport = ScriptedAuthTransport(
+                responsesBySend: answersNonce ? [[watchNonceMessage(hmac: try validWatchHMAC())]] : []
+            )
+            let subject = subject(timeout: .seconds(30))
+            let signIn = Task { try await subject.authenticate(authKey: authKey, transport: transport) }
+            while await transport.sentMessages.count < (answersNonce ? 2 : 1) {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+
+            signIn.cancel()
+
+            do {
+                _ = try await signIn.value
+                XCTFail("Expected the cancellation to end the sign-in")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+        }
+    }
+
     func testLinkEndingAfterTheIdentityWasSentIsToldApartFromOneThatEndedBefore() async throws {
         let cases: [(sends: Int, error: Swift.Error?, expected: BandAuthenticationError)] = [
             (1, nil, .disconnected), (2, nil, .linkLost), (2, ScriptedLinkError.dropped, .linkLost),
@@ -135,9 +174,9 @@ final class BandAuthenticatorTests: XCTestCase {
         AuthDeviceDescriptor(apiLevel: 17, phoneName: "BlueBandMap iPhone", region: "US")
     }
 
-    private func subject() -> BandAuthenticator {
+    private func subject(timeout: Duration = .seconds(1)) -> BandAuthenticator {
         BandAuthenticator(
-            timeout: .seconds(1),
+            timeout: timeout,
             nonceGenerator: { self.phoneNonce },
             device: fixedDevice,
             cipher: CryptoSwiftAESBlockCipher()

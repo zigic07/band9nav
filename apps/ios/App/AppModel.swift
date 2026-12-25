@@ -612,7 +612,7 @@ final class AppModel: ObservableObject {
             case .notInstalled:
                 errorMessage = "Chưa thấy BlueBandMap trên vòng. Hãy cài band9nav-0.7.0.rpk bằng AstroBox rồi kết nối lại."
             case .noAnswer:
-                errorMessage = "Vòng chưa trả lời lệnh mở app. Bấm “Mở app trên vòng” để thử lại."
+                errorMessage = "Vòng chưa trả về danh sách app nên chưa gửi được lệnh mở. Bấm “Mở app trên vòng” để thử lại."
             }
             return result
         } catch {
@@ -654,9 +654,11 @@ final class AppModel: ObservableObject {
         startNavigation()
     }
 
+    /// Any change ends the wait: the app answered, it was refused, or the Band ended the link.
     private func waitForBandApplication(limit: Duration) async -> Bool {
         let deadline = ContinuousClock.now + limit
-        while rpkState != .ready, sessionState != .idle, errorMessage == nil, !Task.isCancelled,
+        let start = rpkState
+        while rpkState != .ready, rpkState == start, sessionState != .idle, errorMessage == nil, !Task.isCancelled,
               ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(200))
         }
@@ -665,6 +667,8 @@ final class AppModel: ObservableObject {
 
     /// Band 9 fork: what the activation is doing right now, nil when it is not running.
     @Published private(set) var bandActivationStatus: String?
+    private static let silentApplicationMessage =
+        "Đã thử kích hoạt nhưng BlueBandMap trên vòng chưa trả lời. Hãy xuất Debug log để kiểm tra."
 
     /// Firmware 2.3.98 is reported to open an app that an iPhone installed only after it has seen
     /// one Android sign-in (ADR 0025). Signs in as Android once, always returns as an iPhone, then
@@ -707,13 +711,16 @@ final class AppModel: ObservableObject {
         let result = await openBandApplication()
         guard !Task.isCancelled else { errorMessage = nil; return }
         guard isVisited || result == .notInstalled else {
-            errorMessage = "Vòng không nhận lượt xác thực Android nên chưa kích hoạt được. Hãy đóng Mi Fitness rồi thử lại."
+            errorMessage = "Lượt xác thực Android không thành công nên chưa kích hoạt được. "
+                + "Hãy đóng hẳn Mi Fitness, để iPhone sát vòng rồi thử lại. Nếu vẫn vậy, hãy xuất Debug log."
             return
         }
         guard result == .launched else { return }
         let isReady = await waitForBandApplication(limit: activationTiming.answerLimit)
         guard !Task.isCancelled, !isReady, errorMessage == nil else { return }
-        errorMessage = "Đã kích hoạt nhưng BlueBandMap trên vòng chưa trả lời. Hãy xuất Debug log để kiểm tra."
+        errorMessage = rpkState == .locked
+            ? "Mất kết nối với vòng sau lệnh mở app. Hãy xuất Debug log, ngắt kết nối rồi kết nối lại."
+            : Self.silentApplicationMessage
     }
 
     /// Tried twice: the Band should not be left with an Android sign-in as the last one it saw.
@@ -733,7 +740,8 @@ final class AppModel: ObservableObject {
         }
         sessionState = .idle
         rpkState = .locked
-        errorMessage = "Chưa nối lại được với vòng sau khi kích hoạt. Hãy bấm Kết nối để vào lại."
+        errorMessage = "Chưa nối lại được với vòng sau khi kích hoạt. "
+            + "Hãy để iPhone sát vòng, đóng hẳn Mi Fitness rồi bấm Kết nối."
         return false
     }
 
@@ -2257,6 +2265,7 @@ final class AppModel: ObservableObject {
             renderCoordinator.reconnected()
             rpkState = .ready
             sessionState = .applicationReady
+            if errorMessage == Self.silentApplicationMessage { errorMessage = nil }
             updateNavigationPrewarming()
         case .disconnected:
             performanceTrace.record("band.connection.disconnected")
@@ -2305,7 +2314,8 @@ final class AppModel: ObservableObject {
     private func safeMessage(for error: Swift.Error) -> String {
         switch error {
         case BandAuthenticationError.hmacMismatch: "Xác thực thất bại. Hãy kiểm tra AuthKey."
-        case BandAuthenticationError.timeout, BandSessionError.timeout: "Band không phản hồi trong thời gian chờ."
+        case BandAuthenticationError.timeout, BandAuthenticationError.unanswered,
+             BandSessionError.timeout, BandSessionError.unreachable: "Band không phản hồi trong thời gian chờ."
         case BandBLEError.bluetoothUnavailable: "Bluetooth chưa sẵn sàng hoặc chưa được cấp quyền."
         case BandBLEError.serviceMissing, BandBLEError.characteristicMissing: "Thiết bị không có Xiaomi BLE V2 FE95/5E/5F."
         case InterconnectSession.Error.fingerprintMismatch: "Fingerprint RPK đã thay đổi."

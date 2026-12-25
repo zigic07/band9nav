@@ -6,10 +6,13 @@ BlueBandMap does not open on a Band 9 with firmware 2.3.98 although the Band lis
 
 - Add "Kích hoạt app trên vòng": one short sign-in with the Android identity, then a normal iPhone sign-in and the launch (ADR 0025). Ordinary connections send the same bytes as build 46.
 - Send the start page `/pages/index` instead of the package name in field 2 of the launch command 20/4 (ADR 0024).
-- Record every sign-in, quick-app packet (type 20) and lost link in the Debug log and its export, including what the Band answered to the sign-in and why a packet was refused. App messages (20/8, 20/9) are counted instead of listed one by one. Keys, fingerprints and message contents are never recorded.
+- Record every sign-in, quick-app packet (type 20) and lost link in the Debug log and its export, including what the Band answered to the sign-in and why a packet was refused or no launch was sent, and whether another app signed in over the connection. App messages (20/8, 20/9) are counted instead of listed one by one. Keys, fingerprints and message contents are never recorded.
 - Let a Bluetooth connection attempt be withdrawn, so an absent Band cannot block the activation.
 - End a sign-in at its 10 s limit also when the Band connects but never answers the session configuration, for example while another app holds its session. Until now the app waited without end.
 - Keep a message from the Band when the link ends before it can be acknowledged, so that an answer followed by a hang-up is not lost.
+- Answer BlueBandMap when it is already open at connect time. Its request can arrive while the battery and firmware are still being read, and was dropped until now.
+- Save both log files through one dialog. The two dialogs that were chained on the same screen are not supported by SwiftUI.
+- Download the Swift packages right after the Xcode project is generated and try a refused download again. A failed build now names its first errors in a public annotation.
 - Bump only iOS to `0.6.0 (47)`. RPK remains `0.7.0 (40)`.
 
 ## Band 9 fork: iOS 0.6.0 / RPK 0.7.0 - 2026-12-19

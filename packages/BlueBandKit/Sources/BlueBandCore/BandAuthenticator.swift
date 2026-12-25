@@ -43,6 +43,9 @@ public enum BandAuthenticationError: Swift.Error, Equatable {
     case disconnected
     /// The link ended after the phone said who it is and before the Band answered.
     case linkLost
+    /// The limit passed after the phone said who it is, and the Band neither answered nor hung up.
+    case unanswered
+    /// The limit passed before that, for example because another app holds the Band's session.
     case timeout
 }
 
@@ -87,6 +90,12 @@ public struct BandAuthenticator: Sendable {
                 // The group waits for the exchange before it returns, and an exchange that still
                 // waits for the Band's session reply ends only when the transport closes.
                 await transport.close()
+                // One that was already waiting for the answer to 1/27 now ends as a lost link.
+                if error as? BandAuthenticationError == .timeout,
+                   case .failure(let ended)? = await group.nextResult(),
+                   ended as? BandAuthenticationError == .linkLost {
+                    throw BandAuthenticationError.unanswered
+                }
                 throw error
             }
         }
@@ -140,6 +149,7 @@ public struct BandAuthenticator: Sendable {
                   command.type == 1, command.subtype == 26 else { continue }
             return try BandCommands.parseWatchNonce(command)
         }
+        try Task.checkCancellation()
         throw BandAuthenticationError.disconnected
     }
 
@@ -149,7 +159,10 @@ public struct BandAuthenticator: Sendable {
         while true {
             let next: BandTransportMessage?
             do { next = try await iterator.next() } catch { throw BandAuthenticationError.linkLost }
-            guard let message = next else { throw BandAuthenticationError.linkLost }
+            guard let message = next else {
+                try Task.checkCancellation()
+                throw BandAuthenticationError.linkLost
+            }
             guard message.channel == 1, message.opcode == 1,
                   let command = try? BandCommand.decode(message.body),
                   command.type == 1, command.subtype == 27 else { continue }

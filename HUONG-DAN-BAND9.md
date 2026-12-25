@@ -35,7 +35,7 @@ Nếu bước này thất bại thì dừng lại và báo lỗi hiển thị, v
    - **Repository checks**: kiểm thử gói Swift, RPK và các kiểm tra khác trên Linux.
 3. Khi **Band 9 IPA** chạy xong, tải artifact `band9nav-ipa`, giải nén được `Band9Nav-unsigned.ipa`.
 
-Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file cài; hai workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai.
+Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file cài; hai workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai. Nếu chú thích ghi `Swift packages: Not downloaded` thì GitHub đang tạm từ chối tải thư viện, không phải lỗi mã nguồn: đợi một lúc rồi bấm **Re-run failed jobs**.
 
 Không đưa AuthKey, khóa Vietmap hay file `manifest.sqlite` lên repo. Các khóa chỉ nhập trong app.
 
@@ -74,6 +74,8 @@ Vẫn có thể nhập tọa độ trực tiếp trong **Cấu hình → Điểm
 5. Bấm **Bắt đầu điều hướng** và kiểm tra bản đồ trên band. Nếu app trên vòng đã bị đóng, nút này mở lại nó trước.
 
 Nếu vẫn không mở được, xuất log ngay sau khi thử: **Export debug log** → **Log tóm tắt (.txt)**. Phần `bandLog` ghi từng lần xác thực, danh sách app vòng trả về, lệnh mở đã gửi, lý do nếu bị từ chối và lúc mất kết nối. Log không chứa AuthKey, nhưng có tên các app cài thêm trên vòng.
+
+Đừng tắt app iPhone trước khi lưu log, vì log mất khi app đóng. Nếu không lưu được file, mở **Debug log vòng** ngay bên dưới nút đó và chụp màn hình. Trong log có dòng `rx 1/26` nghĩa là một app khác, thường là Mi Fitness, đang chen vào kết nối: đóng hẳn app đó rồi thử lại.
 
 Ghi lại để chỉnh tiếp:
 

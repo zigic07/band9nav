@@ -76,52 +76,58 @@ public actor BandSession {
     ) async throws {
         do {
             try await signIn(as: .android, candidate: candidate, authKey: authKey, linkLimit: linkLimit)
-        } catch BandAuthenticationError.linkLost {
+        } catch let error as BandAuthenticationError where error == .linkLost || error == .unanswered {
             try Task.checkCancellation()
-            log.write("visit", "identity=android result=linkLost")
+            log.write("visit", "identity=android result=\(BandLog.reason(error))")
             return
         }
         guard let transport, let keys else { throw BandSessionError.disconnected }
         let cipher = cipher, log = log
-        let outcome = await withTaskGroup(of: String.self) { group in
-            group.addTask {
-                await Self.watchVisit(transport: transport, keys: keys, cipher: cipher, log: log)
-                return "linkLost"
-            }
+        let visit = await withTaskGroup(of: [String]?.self) { group in
+            group.addTask { await Self.watchVisit(transport: transport, keys: keys, cipher: cipher, log: log) }
             group.addTask {
                 try? await Task.sleep(for: hold)
-                return "held"
+                return nil
             }
-            let outcome = await group.next() ?? "held"
+            let endedByBand = await group.next() ?? nil
             // A write that the Band never answers ends only when the transport closes.
             await transport.close()
             group.cancelAll()
-            return outcome
+            if let endedByBand { return (result: "linkLost", answered: endedByBand) }
+            return (result: "held", answered: (await group.next() ?? nil) ?? [])
         }
         await disconnect()
         try Task.checkCancellation()
-        log.write("visit", "identity=android result=\(outcome)")
+        let answered = visit.answered.isEmpty ? "none" : visit.answered.joined(separator: ",")
+        log.write("visit", "identity=android result=\(visit.result) answered=\(answered)")
     }
 
     /// Asks what Navil asks right after its Android sign-in (ADR 0025), and returns when the link
     /// ends. Firmware 2.3.98 is reported not to answer 20/0 here, so nothing waits for one,
-    /// and a question that cannot be sent does not end the visit.
+    /// and a question that cannot be sent does not end the visit. Returns the answered questions:
+    /// they are encrypted with this session's keys, so they prove that the Band took the identity.
     private static func watchVisit(
         transport: any BandTransportProtocol,
         keys: SessionKeys,
         cipher: any AESBlockCipher,
         log: BandLog
-    ) async {
-        for command in [ThirdPartyAppCodec.appListRequest, BandCommands.batteryRequest, BandCommands.deviceInfoRequest] {
+    ) async -> [String] {
+        let questions = [ThirdPartyAppCodec.appListRequest, BandCommands.batteryRequest, BandCommands.deviceInfoRequest]
+        for command in questions {
             try? await sendLogged(command, transport: transport, keys: keys, cipher: cipher, log: log)
         }
+        var answered: [String] = []
         do {
             for try await message in await transport.incoming() {
                 guard let plaintext = try? plaintext(of: message, keys: keys, cipher: cipher),
                       let command = try? BandCommand.decode(plaintext) else { continue }
                 log.received(command)
+                let name = "\(command.type)/\(command.subtype)"
+                if questions.contains(where: { $0.type == command.type && $0.subtype == command.subtype }),
+                   !answered.contains(name) { answered.append(name) }
             }
         } catch {}
+        return answered
     }
 
     private static func plaintext(
@@ -190,7 +196,7 @@ public actor BandSession {
             }
         } catch is CancellationError {
             try Task.checkCancellation()
-            throw BandSessionError.timeout
+            throw BandSessionError.unreachable
         }
     }
 
@@ -198,7 +204,7 @@ public actor BandSession {
         guard let transport, let keys else { throw BandSessionError.notConnected }
         currentState = .readingDeviceProof
         do {
-            let snapshot = try await withThrowingTaskGroup(of: BandSnapshot.self) { group in
+            let proof = try await withThrowingTaskGroup(of: (snapshot: BandSnapshot, early: [BandCommand]).self) { group in
                 let cipher = cipher, log = log
                 group.addTask {
                     try await Self.readProofData(transport: transport, keys: keys, cipher: cipher, log: log)
@@ -207,13 +213,19 @@ public actor BandSession {
                     try await Task.sleep(for: proofTimeout)
                     throw BandSessionError.timeout
                 }
-                guard let result = try await group.next() else { throw BandSessionError.disconnected }
-                group.cancelAll()
-                return result
+                do {
+                    guard let result = try await group.next() else { throw BandSessionError.disconnected }
+                    group.cancelAll()
+                    return result
+                } catch {
+                    // A write that the Band never answers ends only when the transport closes.
+                    await transport.close()
+                    throw error
+                }
             }
-            startInterconnect(transport: transport, keys: keys)
+            startInterconnect(transport: transport, keys: keys, early: proof.early)
             currentState = .waitingForRpk
-            return snapshot
+            return proof.snapshot
         } catch {
             log.write("deviceProof", "result=failed reason=\(BandLog.reason(error))")
             await clearAndClose(transport)
@@ -267,8 +279,12 @@ public actor BandSession {
             received = entries
             break
         }
-        guard let received else { return .noAnswer }
+        guard let received else {
+            log.write("launch", "result=noAnswer")
+            return .noAnswer
+        }
         guard let app = received.first(where: { $0.identity.packageName == expectedPackage }) else {
+            log.write("launch", "result=notInstalled")
             return .notInstalled
         }
         guard let activeTransport = self.transport, let activeKeys = self.keys, interconnect != nil else {
@@ -277,6 +293,32 @@ public actor BandSession {
         installedAppIdentity = app.identity
         try await sendEncrypted(ThirdPartyAppCodec.launch(identity: app.identity), transport: activeTransport, keys: activeKeys)
         return .launched
+    }
+
+    private static func handle(
+        _ command: BandCommand,
+        session: InterconnectSession,
+        owner: BandSession?,
+        log: BandLog
+    ) async {
+        if command.subtype == 0 {
+            do { await owner?.receivedAppList(try ThirdPartyAppCodec.decodeAppList(command)) }
+            catch { log.refused(command, error: error) }
+            return
+        }
+        // Only 20/6 and 20/9 need an answer; the "rx" log line is all other subtypes get.
+        guard command.subtype == 6 || command.subtype == 9 else { return }
+        do {
+            let packet = try ThirdPartyAppCodec.decode(command)
+            try await session.receive(packet)
+            if case let .statusRequest(identity) = packet {
+                await owner?.markApplicationReady(identity: identity, for: session)
+            }
+        } catch {
+            // Reject malformed, unexpected, or untrusted app packets without
+            // surrendering the authenticated Band transport.
+            log.refused(command, error: error)
+        }
     }
 
     private func receivedAppList(_ entries: [ThirdPartyAppListEntry]) {
@@ -325,7 +367,7 @@ public actor BandSession {
         currentState = .idle
     }
 
-    private func startInterconnect(transport: any BandTransportProtocol, keys: SessionKeys) {
+    private func startInterconnect(transport: any BandTransportProtocol, keys: SessionKeys, early: [BandCommand]) {
         guard interconnect == nil else { return }
         let cipher = cipher, log = log
         let session = InterconnectSession(
@@ -337,31 +379,15 @@ public actor BandSession {
         }
         interconnect = session
         receiverTask = Task { [weak self, transport, keys, session, cipher, log] in
+            for command in early { await Self.handle(command, session: session, owner: self, log: log) }
             let incoming = await transport.incoming()
             do {
                 for try await message in incoming {
                     guard !Task.isCancelled,
-                          let plaintext = try Self.plaintext(of: message, keys: keys, cipher: cipher) else { continue }
-                    guard let command = try? BandCommand.decode(plaintext), command.type == 20 else { continue }
+                          let plaintext = try Self.plaintext(of: message, keys: keys, cipher: cipher),
+                          let command = try? BandCommand.decode(plaintext) else { continue }
                     log.received(command)
-                    if command.subtype == 0 {
-                        do { await self?.receivedAppList(try ThirdPartyAppCodec.decodeAppList(command)) }
-                        catch { log.refused(command, error: error) }
-                        continue
-                    }
-                    // Only 20/6 and 20/9 need an answer; the log line above is all other subtypes get.
-                    guard command.subtype == 6 || command.subtype == 9 else { continue }
-                    do {
-                        let packet = try ThirdPartyAppCodec.decode(command)
-                        try await session.receive(packet)
-                        if case let .statusRequest(identity) = packet {
-                            await self?.markApplicationReady(identity: identity, for: session)
-                        }
-                    } catch {
-                        // Reject malformed, unexpected, or untrusted app packets without
-                        // surrendering the authenticated Band transport.
-                        log.refused(command, error: error)
-                    }
+                    if command.type == 20 { await Self.handle(command, session: session, owner: self, log: log) }
                 }
             } catch {}
             guard !Task.isCancelled else { return }
@@ -406,24 +432,28 @@ public actor BandSession {
         await activeTransport.close()
     }
 
+    /// Also returns the status requests (20/6) that came in between. A Band sends one right after
+    /// the sign-in for an app that is already open, and may not repeat it.
     private static func readProofData(
         transport: any BandTransportProtocol,
         keys: SessionKeys,
         cipher: any AESBlockCipher,
         log: BandLog
-    ) async throws -> BandSnapshot {
+    ) async throws -> (snapshot: BandSnapshot, early: [BandCommand]) {
         var iterator = await transport.incoming().makeAsyncIterator()
         for command in [BandCommands.deviceInfoRequest, BandCommands.deviceStateRequest, BandCommands.batteryRequest] {
             let encrypted = try SessionCrypto.cryptCTR(command.encode(), key: keys.encryptKey, cipher: cipher)
             try await transport.send(channel: 1, opcode: 2, body: encrypted)
         }
         var snapshot = BandSnapshot()
+        var early: [BandCommand] = []
         var hasInfo = false
         var hasBattery = false
         while let message = try await iterator.next() {
             guard let plaintext = try plaintext(of: message, keys: keys, cipher: cipher),
                   let command = try? BandCommand.decode(plaintext) else { continue }
             log.received(command)
+            if command.type == 20, command.subtype == 6 { early.append(command) }
             guard command.type == 2 else { continue }
             if let status = command.status, status != 0 { throw BandSessionError.rejected(status: status) }
             switch command.subtype {
@@ -439,8 +469,9 @@ public actor BandSession {
                 hasInfo = true
             default: continue
             }
-            if hasInfo && hasBattery { return snapshot }
+            if hasInfo && hasBattery { return (snapshot, early) }
         }
+        try Task.checkCancellation()
         throw BandSessionError.disconnected
     }
 }

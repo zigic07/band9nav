@@ -29,7 +29,7 @@ refused 20/6 reason=unexpectedPackage requestPhoneStatus package=com.example.oth
 link result=lost
 ```
 
-A `signIn` line ends with what the Band answered to 1/27, if anything: `confirm=true`, `confirm=false` or `errorCode=N`. The app goes on in all three cases, as it always has. `deviceProof result=failed` gives the reason when the Band accepted the sign-in but its details could not be read. `visit` belongs to [ADR 0025](../adr/0025-android-visit-before-launch.md). `link result=lost` means that a working connection ended without the owner disconnecting.
+A `signIn` line ends with what the Band answered to 1/27, if anything: `confirm=true`, `confirm=false` or `errorCode=N`. The app goes on in all three cases, as it always has. `deviceProof result=failed` gives the reason when the Band accepted the sign-in but its details could not be read. `visit` belongs to [ADR 0025](../adr/0025-android-visit-before-launch.md), and its `answered` lists the packet types that the Band answered as Android. `launch result=noAnswer` or `notInstalled` tells why no 20/4 was sent. `rx 1/26` or `rx 1/27` on a working connection means that another app on the iPhone is signing in; its contents are never recorded. `link result=lost` means that a working connection ended without the owner disconnecting.
 
 `apps` counts every entry of the list. An entry without a line of its own could not be read, so the app cannot open it.
 

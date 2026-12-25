@@ -63,6 +63,11 @@ public final class BandLog: @unchecked Sendable {
     func sent(_ command: BandCommand) { packet("tx", command) }
 
     func received(_ command: BandCommand) {
+        // Our own sign-in is over whenever this runs, so another app on this phone is signing in.
+        if command.type == 1, command.subtype == 26 || command.subtype == 27 {
+            write("rx 1/\(command.subtype)", "signInAnswer")
+            return
+        }
         packet("rx", command)
         guard command.type == 20, command.subtype == 0,
               let apps = try? ThirdPartyAppCodec.decodeAppList(command) else { return }
