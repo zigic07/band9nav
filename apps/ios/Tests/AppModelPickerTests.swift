@@ -1990,6 +1990,42 @@ final class AppModelPickerTests: XCTestCase {
         XCTAssertNil(ride.model.bandPage, "another Band may answer next time")
     }
 
+    /// Guidance with the name of the old map would keep that map on the Band.
+    func testTheNextRideDoesNotUseTheMapOfOneThatArrivedOrFailed() async throws {
+        for arrives in [true, false] {
+            var maps = 0
+            let ride = try makeRide(render: { request in
+                maps += 1
+                if maps > 1 { try await Task.sleep(for: .seconds(60)) }
+                return try Self.picture(of: request)
+            })
+            await ride.start(page: "p-1")
+            ride.move(0, speed: 5)
+            await waitUntil { ride.model.routePreviewPNG != nil }
+            ride.move(0.0001, speed: 5)
+            await waitUntil { await ride.sender.updates.last?["scene"]?.isMapScene == true }
+            if arrives { ride.move(0.002, 0.001, speed: 5) }
+            else { ride.location.locationManager(ride.manager, didFailWithError: NSError(domain: kCLErrorDomain, code: 1)) }
+            await waitUntil { !ride.model.isNavigationRunning }
+            let stops = await ride.sender.count("nav.stop")
+            XCTAssertEqual(stops, arrives ? 0 : 1, "an arrival stays on the Band")
+            await waitUntil { await ride.sender.updates.last?["status"] == .string(arrives ? "arrived" : "navigating") }
+
+            let count = await ride.sender.updates.count, reasons = await ride.sender.count("nav.status")
+            ride.model.destinationLatitudeInput = "0.01"
+            ride.model.startNavigation()
+            await waitUntil { await ride.sender.count("nav.status") > reasons }
+            let reason = await ride.sender.bodies("nav.status").last?["status"]
+            XCTAssertEqual(reason, .string("locating"), "the first word of the next ride")
+            await waitUntil { ride.manager.updating }
+            ride.move(0.002, 0.001, speed: 5)
+            await waitUntil { await ride.sender.updates.count > count }
+            let scene = await ride.sender.updates[count]["scene"]
+            XCTAssertEqual(scene?.isMapScene, false, arrives ? "after an arrival" : "after a failure")
+            ride.model.stopNavigation()
+        }
+    }
+
     func testANavigationThatFailsAlsoLetsTheBandRest() async throws {
         let ride = try makeRide(routeTransport: FailingAutomaticRouteTransport())
         await ride.start(page: "p-1")
@@ -2256,8 +2292,8 @@ final class AppModelPickerTests: XCTestCase {
             model.consume(.received(RideSender.hello(page, hidden: hidden)))
         }
 
-        @MainActor func move(_ latitude: Double, speed: Double) {
-            location.locationManager(manager, didUpdateLocations: [CLLocation(coordinate: .init(latitude: latitude, longitude: 0),
+        @MainActor func move(_ latitude: Double, _ longitude: Double = 0, speed: Double) {
+            location.locationManager(manager, didUpdateLocations: [CLLocation(coordinate: .init(latitude: latitude, longitude: longitude),
                 altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: 0, speed: speed, timestamp: Date())])
         }
     }
@@ -2360,6 +2396,11 @@ private actor MeasurementProbeSender: RouteCardSessionSending {
         }
         return try await renderer.sendAwaitingAcknowledgement(topic: topic, body: body)
     }
+}
+
+private extension JSONValue {
+    /// Maps are called "scene-…", a ride without one "nav-…".
+    var isMapScene: Bool { if case let .string(name) = self { name.hasPrefix("scene-") } else { false } }
 }
 
 /// Records what the Band would get; pictures go to the scripted page.

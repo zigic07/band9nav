@@ -47,11 +47,13 @@ The same `buzz` can arrive more than once. The page plays each `id` once.
 | `buzz` | As above, for "Rung thử" |
 | `hello` | `true` asks for a new `system.hello` |
 
+An arrival stays on the screen. The next ride begins with a known status, which covers it.
+
 ## `nav.stop`, iPhone to Band
 
 Empty body. The page covers map and guidance with "ĐÃ DỪNG DẪN ĐƯỜNG" and lets the Band turn its screen off after 15 s.
 
-The next `nav.update` or `render.prepare` takes the cover away, as it does after a lost link. The page then deletes the picture that it had, unless the update is for that picture.
+The next `nav.update` or `render.prepare` takes the cover away, as it does after a lost link. The page then deletes the picture that it had, unless the update is for that picture. It does the same after an arrival when the scene is another one.
 
 ## How long the screen stays lit
 

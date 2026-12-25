@@ -304,9 +304,11 @@ function old(page) {
 
 bandTest("the picture of an earlier ride never comes back, however that ride ended", own => {
   const { page, connection } = own
+  const arrive = seq => own.guide({ scene: `ride-${ride}`, seq, maneuver: "arrive", distanceM: 0, status: "arrived" }, { limit: 50, speed: 0 })
   const ends = {
     "a stop": () => own.say("nav.stop", {}),
-    "a lost phone": () => { connection.onclose({ code: 1000 }); connection.onopen({}) }
+    "a lost phone": () => { connection.onclose({ code: 1000 }); connection.onopen({}) },
+    "an arrival": () => { arrive(2); arrive(3) }
   }
   const starts = {
     "guidance": scene => own.guide({ scene: `nav-${scene}` }, { limit: 50, speed: 3 }),
@@ -319,7 +321,8 @@ bandTest("the picture of an earlier ride never comes back, however that ride end
     own.guide({ scene: `ride-${ride}`, seq: 1, destinationMode: "visible", destinationX: 96, destinationY: 120 }, { limit: 50, speed: 30 })
     assert.deepEqual(old(page), ["map", "nav-destination", "nav-marker"])
     end()
-    assert.equal(find(page, "cover").length, 1)
+    if (ended === "an arrival") assert.deepEqual([old(page), texts(page)[0]], [["map", "nav-marker"], "Đã đến"])
+    else assert.equal(find(page, "cover").length, 1)
     start(ride)
     assert.deepEqual([old(page), texts(page)[0]], [[], "ĐANG TẢI BẢN ĐỒ…"], `after ${ended}, begun by ${begun}`)
     if (begun !== "guidance") own.say("render.cancel", { runId: RUN, sceneId: `next-${ride}` })
@@ -327,6 +330,19 @@ bandTest("the picture of an earlier ride never comes back, however that ride end
   own.showMap("last")
   own.guide({ scene: "last", seq: 1 }, {})
   assert.deepEqual(old(page), ["map", "nav-marker"], "the ride's own picture is shown as before")
+})
+
+bandTest("after an arrival the next ride says at once what it waits for", own => {
+  own.showMap()
+  own.guide({ scene: SCENE, seq: 1, status: "arrived", maneuver: "arrive" }, { limit: 50, speed: 4 })
+  own.say("nav.status", { status: "test", buzz: { id: 1, pattern: "ll" } })
+  assert.equal(texts(own.page)[0], "Đã đến", "a trial of the vibration changes nothing")
+  own.say("nav.status", { status: "locating" })
+  assert.deepEqual(texts(own.page), ["ĐANG ĐỊNH VỊ…", "20:07"])
+  own.guide({ scene: "nav-next", distanceM: 90 }, {})
+  assert.deepEqual([old(own.page), texts(own.page)], [[], ["ĐANG TẢI BẢN ĐỒ…", "90 m", "Road", "20:07"]])
+  own.say("nav.status", { status: "gpsLow" })
+  assert.equal(texts(own.page)[1], "90 m", "guidance goes on when only the reason changes")
 })
 
 for (const late of [false, true]) {

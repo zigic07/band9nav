@@ -749,6 +749,7 @@ export default {
     this.guiding = false
     this.hudScene = ""
     this.hudSequence = -1
+    this.arrivedScene = ""
     this.navColor = "#ffffff"
     this.navLarge = false
     this.signSize = 80
@@ -1141,13 +1142,15 @@ export default {
     this.guiding = false
     this.hudScene = ""
     this.hudSequence = -1
+    this.arrivedScene = ""
     this.applyHUD({})
   },
 
-  // The cover goes away. A picture from before it stays only if the guidance still belongs to it;
-  // that of an earlier ride would pass for the present place.
-  leaveIdle(onMap) {
-    if (this.idle && !onMap) {
+  // The cover goes away, or a ride follows one that has arrived and was not covered. A picture from
+  // before stays only if the guidance still belongs to it; that of an earlier ride would pass for
+  // the present place.
+  leaveIdle(onMap, scene) {
+    if (!onMap && (this.idle || (this.arrivedScene && this.arrivedScene !== scene))) {
       if (this.pendingPublication) this.mapError(this.pendingPublication.token)
       this.resetStream()
       if (this.confirmedMap) this.scheduleDelete(this.confirmedMap.uri, null, null)
@@ -1155,6 +1158,7 @@ export default {
       this.navDestinationVisible = false
     }
     this.idle = false
+    this.arrivedScene = ""
   },
 
   showNavigation(navigation) {
@@ -1409,6 +1413,7 @@ export default {
       var startupLabels = { locating: "ĐANG ĐỊNH VỊ…", gpsLow: "GPS YẾU, ĐANG CHỜ…" }
       if (startupLabels[message.body.status]) {
         this.startupStatus = startupLabels[message.body.status]
+        if (this.arrivedScene) this.showIdle(this.startupStatus)
         this.lightScreen(300)
       }
       this.buzz(message.body.buzz)
@@ -1489,7 +1494,8 @@ export default {
       validRoundaboutExit(body) && validDestination(body)
     if (valid) {
       var labels = { navigating: "", gpsLow: "GPS yếu", limitedMap: "Thiếu bản đồ", rerouting: "Đang tìm lại đường", arrived: "Đã đến nơi" }
-      this.leaveIdle(onMap)
+      this.leaveIdle(onMap, body.scene)
+      if (body.status === "arrived") this.arrivedScene = body.scene
       this.guiding = this.guiding || !!hud
       var navigation = {
         arrowPath: maneuverPath(body),
@@ -1850,7 +1856,7 @@ export default {
       status: this.navStatus,
       statusVisible: this.navStatusVisible
     }
-    this.leaveIdle(false)
+    this.leaveIdle(false, "")
     this.preparedRender = result.prepared
     this.preparedRender.preparedAt = Date.now()
     this.lightScreen(300)

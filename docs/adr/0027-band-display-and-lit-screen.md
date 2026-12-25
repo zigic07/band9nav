@@ -49,7 +49,7 @@ The arrow to a destination outside the map keeps its direction but stays clear o
 
 ### Stopping
 
-`nav.stop` ends the display whenever navigation ends without arriving. Until now the last picture stayed on the Band and looked like the present place. For the same reason the page drops a picture from before a stop or a lost link when guidance begins again, unless that guidance belongs to it.
+`nav.stop` ends the display whenever navigation ends without arriving. Until now the last picture stayed on the Band and looked like the present place. For the same reason the page drops a picture from before a stop, an arrival or a lost link when guidance begins again, unless that guidance belongs to it.
 
 Stopping while a map was on its way left the link reserved for the cancelled transfer, and the next navigation got no map. The next one now waits for the end of the cancelled one and resets it on the Band.
 

@@ -958,13 +958,17 @@ final class AppModel: ObservableObject {
         heartbeatTask?.cancel()
         heartbeatTask = nil
         locationClient.stop()
+        forgetMap()
+        snapshotRetryAfter = .distantPast
+        routePreviewPNG = nil
+    }
+
+    private func forgetMap() {
         activeSceneID = nil
         activeSnapshotConfiguration = nil
         activeSnapshotAnchor = nil
         lastSnapshotRefreshStartedAt = nil
-        snapshotRetryAfter = .distantPast
         guidanceBearingPolicy = GuidanceBearingPolicy()
-        routePreviewPNG = nil
     }
 
     private func rejectAutomaticTest(_ code: String) {
@@ -1409,6 +1413,8 @@ final class AppModel: ObservableObject {
 
     private func beginRide(generation: Int) {
         resetUpdates()
+        // A ride that arrived or failed leaves its map behind, and guidance for it would keep it on the Band.
+        forgetMap()
         ride = RideDisplay()
         rideScene = "nav-" + UUID().uuidString.prefix(8).lowercased()
         latestFix = nil
