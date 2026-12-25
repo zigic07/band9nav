@@ -78,6 +78,7 @@ test-handoff:
 lint:
 	bash -n scripts/*.sh tests/scripts/*.sh tools/ios/*.sh
 	bash tests/scripts/verify-no-secrets.test.sh
+	bash tests/scripts/ios-build.test.sh
 	scripts/verify-no-secrets.sh
 	git diff --check
 

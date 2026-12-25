@@ -21,6 +21,8 @@ elif [[ "$scope" != full ]]; then
   echo "Unknown iOS test scope" >&2
   exit 2
 fi
-xcodebuild -project apps/ios/BlueBandMap.xcodeproj -scheme BlueBandMap -configuration Debug \
-  -destination "platform=iOS Simulator,id=$device" -resultBundlePath "$result" \
+packages="${RUNNER_TEMP:-}/DerivedData/SourcePackages"
+if [[ -d "$packages" ]]; then filters=(-clonedSourcePackagesDirPath "$packages" "${filters[@]}"); fi
+bash "$(dirname "${BASH_SOURCE[0]}")/xcodebuild.sh" -project apps/ios/BlueBandMap.xcodeproj -scheme BlueBandMap \
+  -configuration Debug -destination "platform=iOS Simulator,id=$device" -resultBundlePath "$result" \
   CODE_SIGNING_ALLOWED=NO "${filters[@]}"
