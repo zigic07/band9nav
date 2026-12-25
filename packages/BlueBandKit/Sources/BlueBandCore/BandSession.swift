@@ -365,8 +365,10 @@ public actor BandSession {
         installedAppIdentity = nil
         receiverTask?.cancel()
         receiverTask = nil
-        await interconnect?.disconnect()
+        // Before the first suspension, so that nothing that waited takes the session for a live one.
+        let activeInterconnect = interconnect
         interconnect = nil
+        await activeInterconnect?.disconnect()
         let activeTransport = transport
         transport = nil
         keys = nil
