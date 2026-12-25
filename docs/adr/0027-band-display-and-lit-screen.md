@@ -39,11 +39,11 @@ The answer to 20/6 needs the trusted fingerprint, and the Keychain item cannot b
 
 Turns can only be announced in time if the iPhone knows where on the route the rider is. Where a route uses a road twice, such as before and after a U-turn, both directions are equally near. The position therefore never goes back and prefers the part just ahead: 10 m further along the route count like 1 m further away from it. After three fixes more than 40 m from the route it also accepts any later part, before the iPhone asks for a new route.
 
-Near a corner the road before it and the one after it are equally near too, and a rider who waits there is often some metres beside the line of the route. The direction of the ride tells them apart: a part of the route at a right angle to it counts 15 m further away, one against it 30 m. It is the mean of the last fixes from 1.5 m/s on, stays while the rider waits, and is forgotten after 25 m without a new one.
+Near a corner the road before it and the one after it are equally near too, and a rider who waits there is often some metres beside the line of the route. The direction of the ride tells them apart: a later part of the route that turns away from it by a right angle counts 15 m further away, one that leads back 30 m. Only the difference to the part the rider is on counts, so the direction holds the position back but never moves it forward. A rider who leaves a yard also points along the road after the corner. The direction is the mean of the last fixes from 1 m/s on, stays while the rider waits, and is forgotten after 25 m without a new one.
 
 Below 1 m/s the position stays until the GPS has moved 25 m from the last fix that was used. Otherwise its noise could move the position past a corner and show the turn after it. A rider who stands at the start of a route is at its beginning, also when the yard lies nearer to another part of it.
 
-These numbers come from a simulation, not from the road. With 5 m of GPS noise, a rider who waited 15 m before a corner and 8 m beside the line lost the turn in half of the runs without the direction, and in 2 to 3 of 100 with it.
+These numbers come from a simulation, not from the road. With 5 m of GPS noise, a rider who waited 15 m before a corner and 8 m beside the line lost the turn in half of the runs without the direction, and in 2 to 3 of 100 with it. A rider who left a yard 20 m beside the road, 15 m before a turn, lost it in up to 7 of 100. With 8 m of noise, up to 9 of 100 rides showed a turn for more than 25 m after it.
 
 A new route is asked for only 20 m from where the last one began. Otherwise a rider beside the road, for example in a car park, would get one after the other at a standstill.
 

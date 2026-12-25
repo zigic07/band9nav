@@ -303,6 +303,27 @@ final class VietmapRouteTests: XCTestCase {
         }
     }
 
+    /// Out of a yard the rider crosses to the road at a right angle, for a moment in the direction of the road after the corner.
+    func testLeavingAYardBesideTheRoadKeepsTheFirstTurn() {
+        for (corner, side) in [(15.0, -1.0), (20, -1), (15, 1), (20, 1)] {
+            let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, corner), Self.meters(300 * side, corner), Self.meters(300 * side, 400)],
+                instructions: [], distanceMeters: 1_000)
+            var tracker = RouteProgressTracker()
+            func segment(_ east: Double, _ north: Double, _ speed: Double, _ course: Double) -> Int {
+                tracker.update(route: route, location: Self.meters(east, north), horizontalAccuracyMeters: 10,
+                    metersPerSecond: speed, courseDegrees: course).matchedSegmentIndex
+            }
+            let fixes = [(20.0, 0.0, 0.0, -1.0), (20, 0, 0, -1), (19, 0, 1, 270), (16.5, 0, 2.5, 270), (13.5, 0, 3, 270), (10.5, 0, 3, 270),
+                (7.5, 0, 3, 270), (4.5, 0, 3, 270), (1.5, 0, 3, 280), (0, 3, 3, 350), (0, 7, 4, 0), (0, corner - 4, 4, 0)]
+            for (east, north, speed, course) in fixes {
+                XCTAssertEqual(segment(east, north, speed, course), 0, "\(east), \(north), turn after \(corner) m to \(side < 0 ? "the left" : "the right")")
+            }
+            let after = side < 0 ? 270.0 : 90
+            _ = segment(4 * side, corner, 4, after)
+            XCTAssertEqual(segment(10 * side, corner, 5, after), 1)
+        }
+    }
+
     func testARiderWhoStopsAfterAMissedTurnStillGetsANewRoute() {
         let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 500), Self.meters(300, 500)], instructions: [], distanceMeters: 800)
         var tracker = RouteProgressTracker()
