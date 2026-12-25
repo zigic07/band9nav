@@ -1,5 +1,17 @@
 # Changelog
 
+## Band 9 fork: RPK 0.7.0 (46) - 2026-12-25
+
+With iOS 0.6.0 (48) a Band 9 opened the full package built with toolkit 1.1.4 (versionCode 41) and kept it open, but its page stayed on "ĐANG CHỜ KẾT NỐI…" and answered nothing. This package corrects the page. Not yet tried on hardware.
+
+- Leave the waiting screen on `onopen` or on any valid message from the phone, not only when `getReadyState` reports it, because the Band 9 does not follow Xiaomi's documentation there (ADR 0026).
+- Ask the phone with `system.hello` every 2 s while waiting. iOS 0.6.0 (48) already acknowledges it.
+- Keep listening after a lost link. Until now the page needed `getReadyState` to hear anything again.
+- Open the channel again when the Band did not offer one at the start.
+- Show on the waiting screen which signs of the phone arrived, so that one photo tells where the link stops.
+- Build one package, `band9-rpk-v46`, the way version 41 was built, instead of five trial variants. The workflow checks that everything but the page equals version 41 and that the packed page connects and reconnects.
+- iOS stays at `0.6.0 (48)`, the source manifest at `0.7.0 (40)`, and Xiaomi wire bytes are unchanged.
+
 ## Band 9 fork: iOS 0.6.0 (48) - 2026-12-25
 
 Corrects messages and log lines that named the wrong reason. Connections, sign-ins and launches send the same bytes as build 47.

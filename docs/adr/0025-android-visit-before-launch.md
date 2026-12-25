@@ -69,6 +69,8 @@ Then the Android lines tell what the case proves:
 
 The exported file was cut after 1,025 bytes, before the lines that would show a visit or an earlier launch. It therefore does not tell whether the visit, the changed field 2 or the RPK made the difference, and it cannot tell whether the app stayed open. No acceptance case is closed by it.
 
+The next log, of the same day with iOS 0.6.0 (48) and the full RPK (41), is in [ADR 0026](0026-band-page-recognises-the-phone.md): the app opened 1.1 s after `tx 20/4` and stayed open. Its cut file does not show whether a visit came before.
+
 ## Unknowns
 
 - Whether one visit lasts until the next RPK install, the next restart or longer (cases 4 and 5).

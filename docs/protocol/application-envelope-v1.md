@@ -26,3 +26,5 @@ Contract:
 - A caller that does not wait for delivery keeps the original five-second failure window and does not retry.
 
 `system.echo` is the only registered sample topic.
+
+On the Band 9 fork the page sends `system.hello` with an empty body every two seconds while it waits for the phone. The ACK is the answer; the phone does nothing else with it ([ADR 0026](../adr/0026-band-page-recognises-the-phone.md)).

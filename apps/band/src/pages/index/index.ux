@@ -6,6 +6,7 @@
       <text class="status">ĐANG CHỜ KẾT NỐI…</text>
       <text class="detail">Mở BlueBandMap trên iPhone để kết nối Band 9.</text>
       <text class="version">RPK 0.7.0</text>
+      <text class="link-note">{{ linkNote }}</text>
     </div>
 
     <div class="connected" if="{{ connected }}">
@@ -653,6 +654,7 @@ export default {
   private: {
     waiting: true,
     connected: false,
+    linkNote: "",
     mapReady: false,
     streamVisible: false,
     streamImages: [],
@@ -682,6 +684,8 @@ export default {
     this.connection = null
     this.connectionProbeTimer = null
     this.connectionProbeInFlight = false
+    this.trustsMessages = true
+    this.linkSigns = { opens: 0, ready: "…", messages: 0, sent: "", closed: "", error: "" }
     this.destroyed = false
     this.acceptingMessages = false
     this.logText = "Echo ready."
@@ -727,34 +731,41 @@ export default {
     this.streamCleanupDone = false
     this.cleanAbandonedCells()
     this.connected = false
+    this.probeConnection()
+  },
+
+  openConnection() {
     try {
       this.connection = interconnect.instance()
       this.bindConnectionHandlers(this.connection)
-      this.probeConnection()
     } catch (error) {
       this.connection = null
     }
   },
 
+  // Bound once, for the life of the page. Xiaomi's published interconnect calls `onopen` from
+  // inside its setter when the phone answered early, and drops the previous callback there, so
+  // binding again from within a handler could recurse. `onopen` comes last for the same reason.
   bindConnectionHandlers(connection) {
     if (!this.ownsConnection(connection)) return
     var page = this
-    var epoch = this.lifecycleEpoch
-    connection.onopen = function () {
-      if (!page.ownsConnectionEpoch(connection, epoch)) return
-      page.probeConnection()
+    connection.onmessage = function (event) {
+      if (page.ownsConnection(connection)) page.receiveMessage(event)
     }
-    connection.onclose = function () {
-      if (!page.ownsConnectionEpoch(connection, epoch)) return
+    connection.onclose = function (info) {
+      if (!page.ownsConnection(connection)) return
+      page.linkSigns.closed = page.codeText(info)
       page.lock("IOS LINK CLOSED")
     }
-    connection.onerror = function () {
-      if (!page.ownsConnectionEpoch(connection, epoch)) return
+    connection.onerror = function (info) {
+      if (!page.ownsConnection(connection)) return
+      page.linkSigns.error = page.codeText(info)
       page.lock("IOS LINK ERROR")
     }
-    connection.onmessage = function (event) {
-      if (!page.ownsConnectionEpoch(connection, epoch)) return
-      page.receiveMessage(event)
+    connection.onopen = function () {
+      if (!page.ownsConnection(connection)) return
+      page.linkSigns.opens += 1
+      page.unlock(connection)
     }
   },
 
@@ -774,25 +785,32 @@ export default {
     this.connection.onmessage = null
   },
 
+  // Runs at once and then every 2 s until the page is connected. getReadyState is only a hint:
+  // Band 9 may lack it or never answer it.
   probeConnection() {
-    if (this.destroyed || this.connected || this.connectionProbeInFlight || !this.connection) return
+    if (this.destroyed || this.connected) return
+    this.scheduleConnectionProbe()
+    if (!this.connection) this.openConnection()
+    this.showLinkSigns()
+    if (this.connected || !this.connection || this.connectionProbeInFlight) return
     var page = this
     var ownedConnection = this.connection
     var epoch = this.lifecycleEpoch
     this.connectionProbeInFlight = true
-    var finish = function (ready) {
+    var finish = function (ready, answer) {
       if (!page.ownsConnectionEpoch(ownedConnection, epoch)) return
       page.connectionProbeInFlight = false
+      page.linkSigns.ready = answer
+      page.showLinkSigns()
       if (ready) page.unlock(ownedConnection)
-      else page.scheduleConnectionProbe()
     }
     try {
       ownedConnection.getReadyState({
-        success: function (result) { finish(result.status === 1) },
-        fail: function () { finish(false) }
+        success: function (result) { finish(!!result && result.status === 1, page.readyText(result)) },
+        fail: function (data, code) { finish(false, "lỗi " + page.codeText(data, code)) }
       })
     } catch (error) {
-      finish(false)
+      finish(false, typeof ownedConnection.getReadyState === "function" ? "lỗi" : "không có")
     }
   },
 
@@ -801,8 +819,32 @@ export default {
     var page = this
     this.connectionProbeTimer = setTimeout(function () {
       page.connectionProbeTimer = null
+      page.trustsMessages = true
+      page.askPhone()
       page.probeConnection()
     }, 2000)
+  },
+
+  // The phone acknowledges every valid message, so its answer ends the waiting even when the Band
+  // itself reports nothing.
+  askPhone() {
+    if (!this.connection) return
+    var page = this
+    var connection = this.connection
+    var report = function (result) {
+      if (!page.ownsConnection(connection)) return
+      page.linkSigns.sent = result
+      page.showLinkSigns()
+    }
+    try {
+      connection.send({
+        data: { v: 1, id: this.nextBandMessageID(), src: "band", type: "message", topic: "system.hello", body: {} },
+        success: function () { report("ok") },
+        fail: function (data, code) { report(page.codeText(data, code)) }
+      })
+    } catch (error) {
+      report("?")
+    }
   },
 
   stopConnectionPolling() {
@@ -812,27 +854,55 @@ export default {
   },
 
   unlock(connection) {
-    var ownedConnection = connection || this.connection
-    if (!this.ownsConnection(ownedConnection)) return
-    var newSession = !this.connected
+    if (this.connected || !this.ownsConnection(connection)) return
     this.waiting = false
     this.connected = true
     this.acceptingMessages = true
     this.stopConnectionPolling()
-    this.bindConnectionHandlers(ownedConnection)
     this.logRows = []
-    if (newSession) this.recentIDs = []
+    this.recentIDs = []
     this.logText = "Echo ready."
   },
 
   lock(reason) {
     if (this.destroyed) return
     this.acceptingMessages = false
+    // The Band may still hand over what it queued before the link broke. Messages prove that the
+    // phone is back only from the next probe on.
+    this.trustsMessages = false
     this.connected = false
     this.connectionProbeInFlight = false
     this.resetMapLifecycle()
     this.waiting = true
+    this.showLinkSigns()
     this.scheduleConnectionProbe()
+  },
+
+  // One line on the waiting screen, so that a photo tells which signs of the phone the Band passed on.
+  showLinkSigns() {
+    if (!this.waiting) return
+    var signs = this.linkSigns
+    this.linkNote = !this.connection ? "không mở được kênh" :
+      "mở " + signs.opens + " · hỏi " + signs.ready + " · tin " + signs.messages +
+      (signs.sent ? " · gửi " + signs.sent : "") +
+      (signs.closed ? " · đóng " + signs.closed : "") +
+      (signs.error ? " · lỗi " + signs.error : "")
+  },
+
+  readyText(result) {
+    if (result && result.status !== undefined) return String(result.status)
+    try { return (result === undefined ? "" : JSON.stringify(result).slice(0, 24)) + "?" } catch (error) { return "?" }
+  },
+
+  // The firmware passes a code as second argument or inside the first one.
+  nativeCode(data, code) {
+    var value = typeof code === "number" ? code : data && data.code
+    return this.validInteger(value) && value >= 0 && value <= 65535 ? value : -1
+  },
+
+  codeText(data, code) {
+    var value = this.nativeCode(data, code)
+    return value < 0 ? "?" : String(value)
   },
 
   ownsConnection(connection) {
@@ -952,13 +1022,19 @@ export default {
   },
 
   receiveMessage(event) {
-    if (this.destroyed || !this.connected || !this.acceptingMessages) return
+    if (this.destroyed) return
+    this.linkSigns.messages += 1
+    if (!this.connected) {
+      this.showLinkSigns()
+      if (!this.trustsMessages) return
+    }
     var message = event
     if (event && event.data !== undefined) message = event.data
     if (typeof message === "string") {
       try { message = JSON.parse(message) } catch (error) { return }
     }
     if (!this.validEnvelope(message, "ios")) return
+    this.unlock(this.connection)
     if (message.type === "ack") {
       this.acknowledge(message.id)
       return
@@ -1024,7 +1100,6 @@ export default {
       // invalidated. Late writes/decode callbacks retain their old epoch.
       if (owned) {
         this.resetMapLifecycle()
-        this.bindConnectionHandlers(this.connection)
       }
       this.sendEnvelope({
         v: 1, id: this.nextBandMessageID(), src: "band", type: "message", topic: "render.reset.ready",
@@ -2109,11 +2184,11 @@ export default {
       success: function () { finish(false) },
       fail: function (data, code) {
         if (!finish(true)) return
-        var nativeCode = typeof code === "number" ? code : data && data.code
-        page.lastSendCode = page.validInteger(nativeCode) && nativeCode >= 0 && nativeCode <= 65535 ? nativeCode : -1
+        page.lastSendCode = page.nativeCode(data, code)
         // A native send timeout is not a disconnect. Keep accepted chunks so
         // the phone's bounded exact-command retry can request the ACK again.
         if (page.lastSendCode === 204) { page.transportCount("timeouts204", 1); return }
+        page.linkSigns.sent = page.codeText(data, code)
         page.lock("SEND FAILED")
       }
     })
@@ -2322,6 +2397,7 @@ export default {
 .online { position: absolute; left: 12px; top: 215px; width: 168px; font-size: 15px; font-weight: bold; text-align: center; color: #5dffb0; }
 .detail { margin-top: 14px; width: 164px; height: 76px; font-size: 14px; lines: 4; text-align: center; color: #a9bdd6; }
 .version { margin-top: 22px; font-size: 13px; color: #7897b8; }
+.link-note { margin-top: 14px; width: 168px; font-size: 15px; lines: 4; text-align: center; color: #ffffff; }
 .nav-header { position: absolute; left: 0; top: 0; width: 192px; height: 102px; }
 .nav-arrow { position: absolute; left: 22px; top: 34px; width: 44px; height: 56px; }
 .nav-distance { position: absolute; left: 68px; top: 32px; width: 88px; font-size: 26px; font-weight: bold; text-align: center; color: #ffffff; }

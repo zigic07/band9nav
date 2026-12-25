@@ -47,7 +47,7 @@ test("page follows one-instance lifecycle and v1 envelope contract", async () =>
   assert.doesNotMatch(page, /result\.data\.status|@system\.router/)
   assert.match(page, /onDestroy\s*\(\)/)
   assert.match(page, /onmessage\s*=\s*null/)
-  assert.match(page, /ĐANG CHỜ KẾT NỐI…/)
+  assert.match(page, /ĐANG CHỜ KẾT NỐI…[\s\S]*\{\{ linkNote \}\}[\s\S]*if="\{\{ connected \}\}"/)
   assert.doesNotMatch(page, /CHECK CONNECTION|CALIBRATE DISPLAY|safe-area-calibration/)
   assert.match(page, /CHỜ LỆNH TỪ IPHONE…/)
   assert.match(page, /topic:\s*["']system\.echo["']/)

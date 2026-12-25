@@ -8,34 +8,36 @@ Hai phần phải đi cùng nhau: app iPhone 0.6.0 chỉ làm việc với RPK 0
 
 | Hạng mục | Trạng thái |
 |---|---|
-| RPK 0.7.0, bố cục 192×490 | Dựng được, 69/69 kiểm thử đạt trên máy tính |
+| RPK 0.7.0, bố cục 192×490 | Kiểm thử tự động đạt trên GitHub Actions. Bản cài lên vòng là **v46** |
 | App iPhone: bố cục 192×490, nhập AuthKey từ Mi Fitness | Kiểm thử tự động đạt trên GitHub Actions |
 | App iPhone: tìm kiếm địa điểm | Đã chạy trên iPhone thật |
 | Kết nối iPhone ↔ Band 9, xác thực, đọc pin và firmware | Đã chạy trên Band 9 thật (firmware 2.3.98) |
-| BlueBandMap mở và chạy trên vòng | Log ngày 25/12/2026 (firmware 2.3.98, app iPhone bản 47, RPK thử v42) cho thấy vòng **đã mở được app** sau lệnh mở. Chưa xác nhận app đứng yên trên màn hình, và chưa thử lại RPK 0.7.0 đầy đủ |
-| Dẫn đường trên vòng | **Chưa thử được**, vì phải mở được app trước |
+| BlueBandMap mở và chạy trên vòng | Ngày 25/12/2026 (firmware 2.3.98, app iPhone bản 48, RPK v41): vòng **mở được app và app đứng yên** |
+| App trên vòng nhận ra iPhone | Bản v41 kẹt ở màn “ĐANG CHỜ KẾT NỐI…”. Bản v46 sửa lỗi này, **chưa thử trên vòng thật** |
+| Dẫn đường trên vòng | **Chưa thử được**, vì app trên vòng phải nhận ra iPhone trước |
 | Vùng an toàn ở hai đầu bo tròn của màn hình | Ước lượng theo hình học từ Band 10, chưa đo trên Band 9 thật |
 
 ## Bước 1: cài RPK lên Band 9 (làm trước, không cần dựng app)
 
 1. Band 9 đã ghép trong Mi Fitness trên iPhone.
 2. Cài **AstroBox** từ App Store.
-3. Chép file `release/band9nav-0.7.0.rpk` (nằm cạnh thư mục `band9nav`) sang iPhone bằng iCloud Drive, AirDrop hoặc cáp, lưu vào ứng dụng Tệp.
-4. Trong AstroBox: thêm thiết bị (đăng nhập tài khoản Xiaomi để lấy thiết bị và AuthKey), kết nối band, chọn cài file `.rpk`.
-5. AstroBox báo **Installed successfully** là xong. Trên Band 9 ghép với iPhone, biểu tượng app cài thêm bị ẩn khỏi danh sách ứng dụng, nên đừng tìm nó trên vòng. App iPhone sẽ tự mở BlueBandMap trên vòng khi kết nối (bước 6).
+3. Tải RPK: vào tab **Actions** của repo → **Band package checks** → lần chạy mới nhất → artifact `band9-rpk-v46` (cần đăng nhập GitHub), giải nén được `bluebandmap-band9-v46.rpk`. Chép file này sang iPhone bằng iCloud Drive, AirDrop hoặc cáp, lưu vào ứng dụng Tệp.
+4. Trong AstroBox: thêm thiết bị (đăng nhập tài khoản Xiaomi để lấy thiết bị và AuthKey) và kết nối band. Nếu trên vòng đã có BlueBandMap thì **gỡ bản cũ trước**, vì mỗi lần dựng RPK được ký bằng một chứng chỉ mới. Sau đó chọn cài file `.rpk`.
+5. AstroBox báo **Installed successfully** là xong. Nếu trước đó đã cài bản khác, mở app iPhone và bấm **Reset trusted fingerprint** một lần trước khi kết nối. Trên Band 9 ghép với iPhone, biểu tượng app cài thêm bị ẩn khỏi danh sách ứng dụng, nên đừng tìm nó trên vòng. App iPhone sẽ tự mở BlueBandMap trên vòng khi kết nối (bước 6).
 
 Nếu bước này thất bại thì dừng lại và báo lỗi hiển thị, vì các bước sau phụ thuộc vào nó.
 
 ## Bước 2: dựng app iPhone bằng GitHub Actions (không cần máy Mac)
 
 1. Tạo một repo **công khai** trên GitHub (repo công khai được dùng máy macOS miễn phí) và đẩy thư mục `band9nav` lên nhánh `main`.
-2. Vào tab **Actions**, bật workflow nếu được hỏi. Khi đẩy mã, ba workflow tự chạy:
+2. Vào tab **Actions**, bật workflow nếu được hỏi. Khi đẩy mã, các workflow liên quan tự chạy:
    - **Band 9 IPA**: chỉ dựng file cài, xong trong vài phút. Có thể bấm **Run workflow** để chạy lại.
    - **iOS checks**: biên dịch và chạy toàn bộ kiểm thử trên máy mô phỏng iPhone.
+   - **Band package checks**: kiểm thử app trên vòng và dựng RPK cho Band 9.
    - **Repository checks**: kiểm thử gói Swift, RPK và các kiểm tra khác trên Linux.
 3. Khi **Band 9 IPA** chạy xong, tải artifact `band9nav-ipa`, giải nén được `Band9Nav-unsigned.ipa`.
 
-Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file cài; hai workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai. Nếu chú thích ghi `Swift packages: Not downloaded` thì GitHub đang tạm từ chối tải thư viện, không phải lỗi mã nguồn: đợi một lúc rồi bấm **Re-run failed jobs**.
+Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file cài; các workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai. Nếu chú thích ghi `Swift packages: Not downloaded` thì GitHub đang tạm từ chối tải thư viện, không phải lỗi mã nguồn: đợi một lúc rồi bấm **Re-run failed jobs**.
 
 Không đưa AuthKey, khóa Vietmap hay file `manifest.sqlite` lên repo. Các khóa chỉ nhập trong app.
 
@@ -71,7 +73,20 @@ Vẫn có thể nhập tọa độ trực tiếp trong **Cấu hình → Điểm
 2. Trong app iPhone: **Kết nối** → chọn Band 9. App iPhone tự ra lệnh mở BlueBandMap trên vòng. Lần đầu app sẽ ghi nhớ dấu vân tay RPK.
 3. Nếu vòng không mở BlueBandMap: thoát app đang mở trên vòng (ví dụ G Navigation) để vòng về mặt đồng hồ, bấm **Kích hoạt app trên vòng** ở mục RPK trust và để iPhone cạnh vòng khoảng 10–15 giây. App ngắt kết nối, xác thực một lần như máy Android, rồi tự nối lại như iPhone và mở BlueBandMap. Trong lúc đó vòng báo mất kết nối là bình thường.
 4. Những lần sau thử **Mở app trên vòng** trước. Chỉ kích hoạt lại khi vòng không mở, ví dụ sau khi cài RPK mới.
-5. Bấm **Bắt đầu điều hướng** và kiểm tra bản đồ trên band. Nếu app trên vòng đã bị đóng, nút này mở lại nó trước.
+5. Trên vòng, màn “ĐANG CHỜ KẾT NỐI…” phải đổi thành “CHỜ LỆNH TỪ IPHONE…” trong khoảng 3 giây. Nếu không đổi, chụp ảnh màn hình vòng, xem mục dưới.
+6. Bấm **Bắt đầu điều hướng** và kiểm tra bản đồ trên band. Nếu app trên vòng đã bị đóng, nút này mở lại nó trước.
+
+Khi vòng vẫn chờ kết nối, dòng chữ trắng dưới số phiên bản cho biết vòng đã nhận được gì, ví dụ `mở 0 · hỏi không có · tin 0 · gửi ok`:
+
+| Chữ | Nghĩa |
+|---|---|
+| `mở` | Số lần vòng báo iPhone đã kết nối |
+| `hỏi` | Vòng trả lời gì khi app hỏi trạng thái kết nối: `…` là chưa trả lời, `không có` là vòng thiếu chức năng này, `2` là chưa kết nối |
+| `tin` | Số tin nhận được từ iPhone |
+| `gửi` | Lần gửi gần nhất sang iPhone: `ok` hoặc mã lỗi (`1006` là chưa kết nối, `204` là hết giờ) |
+| `đóng`, `lỗi` | Mã của lần mất kết nối hoặc lỗi gần nhất |
+
+Dòng `không mở được kênh` nghĩa là vòng không cho app mở kênh liên lạc với iPhone.
 
 Nếu vẫn không mở được, xuất log ngay sau khi thử: **Export debug log** → **Log tóm tắt (.txt)**. Phần `bandLog` ghi từng lần xác thực, danh sách app vòng trả về, lệnh mở đã gửi, lý do nếu bị từ chối và lúc mất kết nối. Log không chứa AuthKey, nhưng có tên các app cài thêm trên vòng.
 
@@ -94,12 +109,14 @@ Ghi lại để chỉnh tiếp:
 
 ## Thay đổi so với bản gốc
 
-- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (40), iOS 0.6.0 (48).
+- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (mã nguồn 40, bản cài lên vòng 46), iOS 0.6.0 (48).
 - **Tìm kiếm địa điểm**: `packages/BlueBandKit/Sources/BlueBandMapCore/VietmapPlaceSearch.swift` (Vietmap Autocomplete v4 và Place v4), `apps/ios/App/PlaceSearchView.swift`, cùng phần nối trong `AppModel.swift` và `ContentView.swift`.
 - **Nhập AuthKey từ Mi Fitness**: `apps/ios/Adapters/MiFitness/MiFitnessKeyReader.swift` (phỏng theo Freeband, MIT; xem `THIRD_PARTY_NOTICES.md`), nút nhập trong `ConfigView.swift`.
 - Đổi nhãn “Band 10” thành “Band 9” trong app iPhone và màn hình chờ của RPK.
 - **Tự mở app trên vòng** (lệnh 20/0 rồi 20/4, giống ứng dụng chính thức): `BandSession.launchApplication()`, nút “Mở app trên vòng”; xem `docs/adr/0024-phone-launches-band-app.md`.
 - **Kích hoạt app trên vòng** (xác thực một lần như máy Android) và phần `bandLog` trong Debug log: `BandSession.visitAsAndroid()`, `BandLog.swift`; xem `docs/adr/0025-android-visit-before-launch.md`.
+- **App trên vòng nhận ra iPhone bằng nhiều dấu hiệu** và tự hỏi iPhone mỗi 2 giây khi đang chờ; xem `docs/adr/0026-band-page-recognises-the-phone.md`.
+- **RPK cho vòng thật** dựng bằng aiot-toolkit 1.1.4: `apps/band/scripts/build-band9-rpk.sh`, kèm bước kiểm tra file đã đóng gói.
 - Thêm `.github/workflows/band9-ipa.yml`: dựng IPA chưa ký, không chạy bộ kiểm thử mô phỏng.
 - Kiểm thử đi kèm đã được sửa theo kích thước mới và bổ sung cho các phần thêm vào.
 

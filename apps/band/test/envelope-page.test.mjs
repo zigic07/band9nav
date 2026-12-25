@@ -19,7 +19,7 @@ async function loadPage(connection, file = memoryFile(), clock = Date) {
     .replace(/import file from ["']@system\.file["']/, "")
     .replace("export default", "return")
   const component = new Function("interconnect", "file", "Date", script)(
-    { instance() { return connection } }, file, clock
+    { instance: typeof connection === "function" ? connection : () => connection }, file, clock
   )
   const page = structuredClone(component.private)
   for (const [name, value] of Object.entries(component)) if (name !== "private") page[name] = value
@@ -574,6 +574,226 @@ test("waiting page probes immediately with one in flight and owns one retry time
     globalThis.setTimeout = originalSetTimeout
     globalThis.clearTimeout = originalClearTimeout
   }
+})
+
+// Band 9 firmware does not answer getReadyState the way Xiaomi documents it (ADR 0026).
+// Each entry is one way in which it can let the page down.
+const UNHELPFUL_READY_STATES = {
+  missing: undefined,
+  silent() {},
+  disconnected({ success }) { success({ status: 2 }) },
+  failing({ fail }) { fail("disconnected", 1006) },
+  undocumented({ success }) { success(1) },
+  empty({ success }) { success() }
+}
+
+function bandConnection(getReadyState) {
+  const sent = []
+  const connection = { sent, send({ data, success }) { sent.push(data); if (success) success() } }
+  if (getReadyState) connection.getReadyState = getReadyState
+  return connection
+}
+
+function say(connection, id) {
+  connection.onmessage({ data: JSON.stringify(envelope(id, "diagnostics.get", { request: "link-test" })) })
+}
+
+function acknowledged(connection, id) {
+  return connection.sent.some(message => message.type === "ack" && message.id === id)
+}
+
+async function withTimers(body) {
+  const originalSetTimeout = globalThis.setTimeout, originalClearTimeout = globalThis.clearTimeout
+  const timers = new Map()
+  let nextTimer = 1
+  globalThis.setTimeout = (callback, delay) => { timers.set(nextTimer, { callback, delay }); return nextTimer++ }
+  globalThis.clearTimeout = id => timers.delete(id)
+  try {
+    await body({
+      size: () => timers.size,
+      fire() { const due = [...timers.values()]; timers.clear(); due.forEach(timer => timer.callback()) }
+    })
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  }
+}
+
+test("onopen alone ends the waiting screen, whatever getReadyState does", async () => {
+  for (const [name, getReadyState] of Object.entries(UNHELPFUL_READY_STATES)) await withTimers(async () => {
+    const connection = bandConnection(getReadyState)
+    const page = await loadPage(connection)
+    assert.deepEqual([page.waiting, page.connected], [true, false], name)
+    connection.onopen({ isReconnected: false })
+    assert.deepEqual([page.waiting, page.connected], [false, true], name)
+    say(connection, "first")
+    assert.ok(acknowledged(connection, "first"), name)
+    page.onDestroy()
+  })
+})
+
+test("a valid message ends the waiting screen and is itself answered", async () => {
+  for (const [name, getReadyState] of Object.entries(UNHELPFUL_READY_STATES)) await withTimers(async () => {
+    const connection = bandConnection(getReadyState)
+    const page = await loadPage(connection)
+    for (const data of ["not json", JSON.stringify({ ...envelope("own", "system.echo", { text: "x" }), src: "band" }),
+      JSON.stringify({ ...envelope("future", "system.echo", { text: "x" }), v: 2 }), undefined]) connection.onmessage({ data })
+    assert.deepEqual([page.waiting, page.connected, connection.sent.length], [true, false, 0], name)
+    say(connection, "first")
+    assert.deepEqual([page.waiting, page.connected], [false, true], name)
+    assert.ok(acknowledged(connection, "first"), name)
+    page.onDestroy()
+  })
+})
+
+test("a lost link is found again without getReadyState", async () => {
+  for (const [name, getReadyState] of Object.entries(UNHELPFUL_READY_STATES)) await withTimers(async timers => {
+    const connection = bandConnection(getReadyState)
+    const page = await loadPage(connection)
+    connection.onopen({ isReconnected: false })
+
+    connection.onclose({ code: 1000 })
+    assert.equal(page.waiting, true, name)
+    connection.onopen({ isReconnected: true })
+    say(connection, "after-open")
+    assert.ok(acknowledged(connection, "after-open"), name)
+
+    // What the Band queued before the link broke does not prove that the phone is back.
+    connection.onerror({ code: 1006 })
+    say(connection, "queued")
+    assert.deepEqual([page.waiting, acknowledged(connection, "queued")], [true, false], name)
+    timers.fire()
+    say(connection, "after-wait")
+    assert.deepEqual([page.waiting, acknowledged(connection, "after-wait")], [false, true], name)
+    page.onDestroy()
+    assert.equal(timers.size(), 0, name)
+  })
+})
+
+test("handlers are bound once, so an early onopen cannot recurse and a reset cannot deafen the page", async () => {
+  // Xiaomi's published interconnect calls onopen from inside its setter when the phone answered
+  // before the page listened, and forgets that answer only after the call.
+  const bound = { onopen: [], onclose: [], onerror: [], onmessage: [] }
+  let early = true, calls = 0
+  const connection = bandConnection()
+  for (const name of Object.keys(bound)) Object.defineProperty(connection, name, {
+    get() { return bound[name].at(-1) },
+    set(handler) {
+      bound[name].push(handler)
+      if (name !== "onopen" || !handler || !early) return
+      assert.ok((calls += 1) < 5, "onopen recursion")
+      assert.equal(bound.onmessage.length, 1, "listen before the Band can report the phone")
+      handler({ isReconnected: true })
+      early = false
+    }
+  })
+  await withTimers(async timers => {
+    const page = await loadPage(connection)
+    assert.deepEqual([calls, page.connected], [1, true])
+    connection.onmessage({ data: envelope("prepare", "render.prepare", prepare()) })
+    connection.onmessage({ data: envelope("reset", "render.reset", { runId: RUN, sceneId: SCENE }) })
+    assert.ok(acknowledged(connection, "reset"))
+    say(connection, "after-reset")
+    assert.ok(acknowledged(connection, "after-reset"))
+    connection.onclose({ code: 1000 })
+    timers.fire()
+    connection.onopen({ isReconnected: true })
+    assert.equal(page.connected, true)
+    for (const [name, handlers] of Object.entries(bound)) assert.equal(handlers.length, 1, name)
+    page.onDestroy()
+    for (const [name, handlers] of Object.entries(bound)) assert.deepEqual([handlers.length, handlers.at(-1)], [2, null], name)
+  })
+})
+
+test("a page that hears nothing asks the phone, whose answer ends the waiting screen", async () => {
+  for (const [name, getReadyState] of Object.entries(UNHELPFUL_READY_STATES)) await withTimers(async timers => {
+    const connection = bandConnection(getReadyState)
+    const page = await loadPage(connection)
+    // iPhone build 48 acknowledges every valid message, whatever its topic.
+    const answer = () => connection.onmessage({ data: { v: 1, id: connection.sent.at(-1).id, src: "ios", type: "ack" } })
+    assert.deepEqual(connection.sent, [], name)
+    timers.fire()
+    timers.fire()
+    assert.equal(connection.sent.length, 2, name)
+    for (const { id, ...question } of connection.sent) {
+      assert.match(id, /^b-[0-9]+-[0-9]+$/)
+      assert.deepEqual(question, { v: 1, src: "band", type: "message", topic: "system.hello", body: {} }, name)
+    }
+    assert.notEqual(connection.sent[0].id, connection.sent[1].id)
+    answer()
+    assert.deepEqual([page.waiting, page.connected, timers.size()], [false, true, 0], name)
+
+    connection.onclose({ code: 1000 })
+    timers.fire()
+    assert.deepEqual([page.waiting, connection.sent.length], [true, 3], name)
+    answer()
+    assert.deepEqual([page.waiting, page.connected, timers.size()], [false, true, 0], name)
+    page.onDestroy()
+  })
+})
+
+test("a question that the Band refuses leaves the page listening and asking", async () => {
+  const refusals = {
+    "1006": ({ fail }) => fail({ data: "disconnect", code: 1006 }),
+    "204": ({ fail }) => fail("timeout", 204),
+    "?": () => { throw new Error("not ready") }
+  }
+  for (const [note, refuse] of Object.entries(refusals)) await withTimers(async timers => {
+    const connection = bandConnection()
+    const { send } = connection
+    connection.send = refuse
+    const page = await loadPage(connection)
+    timers.fire()
+    assert.deepEqual([page.waiting, page.linkNote], [true, `mở 0 · hỏi không có · tin 0 · gửi ${note}`])
+    connection.send = send
+    timers.fire()
+    assert.deepEqual([connection.sent.length, page.linkNote], [1, "mở 0 · hỏi không có · tin 0 · gửi ok"])
+    say(connection, "first")
+    assert.ok(page.connected && acknowledged(connection, "first"), note)
+    page.onDestroy()
+  })
+})
+
+test("the waiting screen names every sign of the phone that arrived", async () => {
+  const notes = { missing: "không có", silent: "…", disconnected: "2", failing: "lỗi 1006", undocumented: "1?", empty: "?" }
+  for (const [name, getReadyState] of Object.entries(UNHELPFUL_READY_STATES)) await withTimers(async timers => {
+    const connection = bandConnection(getReadyState)
+    const page = await loadPage(connection)
+    assert.equal(page.linkNote, `mở 0 · hỏi ${notes[name]} · tin 0`)
+    connection.onmessage({ data: "not json" })
+    assert.equal(page.linkNote, `mở 0 · hỏi ${notes[name]} · tin 1`)
+    connection.onopen({ isReconnected: false })
+    say(connection, "seen")
+    connection.onclose({ data: "phone app uninstalled", code: 1001 })
+    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · đóng 1001`)
+    connection.onerror()
+    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · đóng 1001 · lỗi ?`)
+    timers.fire()
+    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 2 · gửi ok · đóng 1001 · lỗi ?`)
+    connection.send = ({ fail }) => fail({ data: "disconnect", code: 1006 })
+    say(connection, "unanswerable")
+    assert.equal(page.waiting, true)
+    assert.equal(page.linkNote, `mở 1 · hỏi ${notes[name]} · tin 3 · gửi 1006 · đóng 1001 · lỗi ?`)
+    page.onDestroy()
+  })
+})
+
+test("a channel that the Band does not offer at once is opened later", async () => {
+  await withTimers(async timers => {
+    const connection = bandConnection()
+    const offers = [() => { throw new Error("not ready") }, () => null, () => connection]
+    const page = await loadPage(() => offers.shift()())
+    assert.deepEqual([page.waiting, page.linkNote], [true, "không mở được kênh"])
+    timers.fire()
+    assert.deepEqual([page.waiting, page.linkNote], [true, "không mở được kênh"])
+    timers.fire()
+    assert.deepEqual([page.waiting, page.linkNote], [true, "mở 0 · hỏi không có · tin 0"])
+    timers.fire()
+    assert.equal(offers.length, 0)
+    connection.onopen({ isReconnected: false })
+    assert.deepEqual([page.waiting, page.connected, timers.size()], [false, true, 0])
+    page.onDestroy()
+  })
 })
 
 function stageMap(page, scene = SCENE, suffix = "") {

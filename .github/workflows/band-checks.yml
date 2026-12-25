@@ -13,6 +13,10 @@ concurrency:
   group: band-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Raise it for every package that goes onto a Band, so that the waiting screen tells them apart.
+  BAND9_VERSION_CODE: 46
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -23,380 +27,31 @@ jobs:
       - name: Run Band package tests
         run: make test-rpk
 
-      - name: Set up Node 20 for Toolkit 2.x Band 9 variants
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20.19.5'
-
-      - name: Prepare shared signing cert, 192x192 icon, and Toolkit 2.x variants
-        run: |
-          set -euo pipefail
-          OUT="$RUNNER_TEMP/band9-rpks"
-          SIGN="$RUNNER_TEMP/band9-sign"
-          WORK="$RUNNER_TEMP/rpk-work-tk2"
-          BARE="$RUNNER_TEMP/rpk-bare-tk2"
-          REPORT="$OUT/BUILD-REPORT.txt"
-          mkdir -p "$OUT" "$SIGN" "$WORK" "$BARE"
-          : > "$REPORT"
-
-          # Generate one ephemeral self-signed RSA-2048 cert shared across all Band 9 variants
-          # (strictly in RUNNER_TEMP, never in workspace) so ascending versionCodes 41..45 upgrade cleanly.
-          openssl req -newkey rsa:2048 -nodes \
-            -keyout "$SIGN/private.pem" \
-            -x509 -days 3650 \
-            -out "$SIGN/certificate.pem" \
-            -subj "/CN=BlueBandMapBand9" 2>/dev/null
-
-          # Generate a spec-compliant 192x192 RGBA launcher icon (matching Band 9 Vela docs & BandNav).
-          node -e '
-            const { deflateSync } = require("node:zlib");
-            const { writeFileSync } = require("node:fs");
-            const width = 192, height = 192;
-            function crc32(bytes) {
-              let crc = 0xffffffff;
-              for (const b of bytes) {
-                crc ^= b;
-                for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-              }
-              return (crc ^ 0xffffffff) >>> 0;
-            }
-            function chunk(type, data) {
-              const name = Buffer.from(type, "ascii");
-              const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
-              const sum = Buffer.alloc(4); sum.writeUInt32BE(crc32(Buffer.concat([name, data])));
-              return Buffer.concat([len, name, data, sum]);
-            }
-            const pixels = Buffer.alloc((width * 4 + 1) * height);
-            for (let y = 0; y < height; y += 1) {
-              const row = y * (width * 4 + 1);
-              for (let x = 0; x < width; x += 1) {
-                const off = row + 1 + x * 4;
-                const rounded = Math.hypot(Math.max(0, 24 - x, x - 167), Math.max(0, 24 - y, y - 167)) <= 24;
-                const inB = (x >= 62 && x <= 83 && y >= 41 && y <= 151) ||
-                  (x >= 79 && x <= 130 && y >= 41 && y <= 63) ||
-                  (x >= 79 && x <= 130 && y >= 85 && y <= 106) ||
-                  (x >= 79 && x <= 130 && y >= 129 && y <= 151) ||
-                  (x >= 116 && x <= 138 && y >= 55 && y <= 92) ||
-                  (x >= 116 && x <= 138 && y >= 100 && y <= 137);
-                pixels[off] = inB ? 255 : 22;
-                pixels[off + 1] = inB ? 255 : 140;
-                pixels[off + 2] = inB ? 255 : 255;
-                pixels[off + 3] = rounded ? 255 : 0;
-              }
-            }
-            const ihdr = Buffer.alloc(13);
-            ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6;
-            const png = Buffer.concat([
-              Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-              chunk("IHDR", ihdr),
-              chunk("IDAT", deflateSync(pixels, { level: 9 })),
-              chunk("IEND", Buffer.alloc(0))
-            ]);
-            writeFileSync(process.argv[1], png);
-          ' "$RUNNER_TEMP/band9-icon-192.png"
-
-          # Prepare clean Toolkit 2.0.5 workspace: 192x192 icon, no config-watch.json, minAPILevel 2.
-          cp -r apps/band/package.json apps/band/package-lock.json apps/band/src apps/band/scripts apps/band/vendor "$WORK/"
-          (cd "$WORK" && npm ci && npm run generate:icon)
-          cp "$RUNNER_TEMP/band9-icon-192.png" "$WORK/src/common/icon.png"
-          rm -f "$WORK/src/config-watch.json"
-          mkdir -p "$WORK/sign/release" "$WORK/sign/debug"
-          cp "$SIGN/private.pem" "$WORK/sign/release/private.pem"
-          cp "$SIGN/certificate.pem" "$WORK/sign/release/certificate.pem"
-          cp "$SIGN/private.pem" "$WORK/sign/debug/private.pem"
-          cp "$SIGN/certificate.pem" "$WORK/sign/debug/certificate.pem"
-          cp "$SIGN/private.pem" "$WORK/sign/private.pem"
-          cp "$SIGN/certificate.pem" "$WORK/sign/certificate.pem"
-
-          {
-            echo "=== Toolkit 2.0.5 CLI help ==="
-            (cd "$WORK" && npx aiot --help || true)
-            echo "--- aiot release --help ---"
-            (cd "$WORK" && npx aiot release --help || true)
-            echo "--- aiot build --help ---"
-            (cd "$WORK" && npx aiot build --help || true)
-            echo "--- aiotpack component references ---"
-            grep -rn "component" "$WORK/node_modules/@aiot-toolkit/aiotpack/lib/" 2>/dev/null | head -n 40 || true
-          } >> "$REPORT" 2>&1
-
-          # Save a clean copy of the full src tree for Node 16 / Toolkit 1.x step.
-          cp -r "$WORK/src" "$RUNNER_TEMP/band9-clean-src"
-
-          # 3. Toolkit 2.0.5 clean release (192x192 icon, no config-watch.json, minAPILevel 2, v43).
-          node -e '
-            const fs = require("node:fs");
-            const p = process.argv[1];
-            const m = JSON.parse(fs.readFileSync(p, "utf8"));
-            m.versionCode = 43;
-            m.minAPILevel = 2;
-            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-          ' "$WORK/src/manifest.json"
-          sed -i 's/RPK 0.7.0</RPK 0.7.0 (v43 TK2)</g' "$WORK/src/pages/index/index.ux"
-          echo "=== Building 3-tk2x-clean-v43.rpk ===" >> "$REPORT"
-          if (cd "$WORK" && rm -rf build dist && npx aiot release) >> "$REPORT" 2>&1; then
-            rpk=$(ls "$WORK"/dist/*.rpk 2>/dev/null | head -n 1 || true)
-            if [ -n "$rpk" ]; then cp "$rpk" "$OUT/3-tk2x-clean-v43.rpk"; fi
-          fi
-
-          # 4. Toolkit 2.0.5 clean JSC bytecode release (192x192 icon, no config-watch.json, minAPILevel 2, v44).
-          node -e '
-            const fs = require("node:fs");
-            const p = process.argv[1];
-            const m = JSON.parse(fs.readFileSync(p, "utf8"));
-            m.versionCode = 44;
-            m.minAPILevel = 2;
-            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-          ' "$WORK/src/manifest.json"
-          sed -i 's/RPK 0.7.0 (v43 TK2)</RPK 0.7.0 (v44 JSC)</g' "$WORK/src/pages/index/index.ux"
-          echo "=== Building 4-tk2x-jsc-clean-v44.rpk ===" >> "$REPORT"
-          if (cd "$WORK" && rm -rf build dist && npx aiot release --enable-jsc) >> "$REPORT" 2>&1; then
-            rpk=$(ls "$WORK"/dist/*.rpk 2>/dev/null | head -n 1 || true)
-            if [ -n "$rpk" ]; then cp "$rpk" "$OUT/4-tk2x-jsc-clean-v44.rpk"; fi
-          fi
-
-          # 5. Toolkit 2.0.5 ultra-minimal ZERO-FEATURE static screen (no interconnect, no file, 192x192 icon, v45).
-          # Proves definitively whether Band 9 fw 2.3.98 can execute ANY aiot-toolkit 2.0.5 RPK at all.
-          cp -a "$WORK/package.json" "$WORK/package-lock.json" "$WORK/node_modules" "$WORK/sign" "$BARE/"
-          mkdir -p "$BARE/src/common" "$BARE/src/pages/index"
-          cp "$WORK/src/app.ux" "$BARE/src/"
-          cp "$RUNNER_TEMP/band9-icon-192.png" "$BARE/src/common/icon.png"
-          cat > "$BARE/src/manifest.json" <<'EOF'
-          {
-            "package": "dev.lordierclaw.bluebandmap.band",
-            "name": "BlueBandMap",
-            "versionName": "0.7.0",
-            "versionCode": 45,
-            "minPlatformVersion": 1000,
-            "minAPILevel": 2,
-            "icon": "/common/icon.png",
-            "deviceTypeList": ["watch"],
-            "features": [],
-            "config": { "logLevel": "error", "designWidth": 192 },
-            "router": {
-              "entry": "pages/index",
-              "pages": { "pages/index": { "component": "index" } }
-            }
-          }
-          EOF
-          cat > "$BARE/src/pages/index/index.ux" <<'EOF'
-          <template>
-            <div class="page">
-              <text class="title">B9 BARE OK</text>
-              <text class="sub">TK2 v45</text>
-              <text class="sub">192 x 490</text>
-            </div>
-          </template>
-          <script>
-          export default {}
-          </script>
-          <style>
-          .page { width: 192px; height: 490px; flex-direction: column; justify-content: center; align-items: center; background-color: #07162b; }
-          .title { font-size: 24px; font-weight: bold; color: #5dffb0; }
-          .sub { margin-top: 14px; font-size: 18px; color: #ffffff; }
-          </style>
-          EOF
-          echo "=== Building 5-tk2x-bare-v45.rpk ===" >> "$REPORT"
-          if (cd "$BARE" && rm -rf build dist && npx aiot release) >> "$REPORT" 2>&1; then
-            rpk=$(ls "$BARE"/dist/*.rpk 2>/dev/null | head -n 1 || true)
-            if [ -n "$rpk" ]; then cp "$rpk" "$OUT/5-tk2x-bare-v45.rpk"; fi
-          fi
-
-      - name: Set up Node 16 for legacy Toolkit 1.x Band 9 variants
+      - name: Set up Node 16 for aiot-toolkit 1.1.4
         uses: actions/setup-node@v4
         with:
           node-version: '16.20.2'
 
-      - name: Build legacy Toolkit 1.x Band 9 variants and summarize all RPKs
+      - name: Build the Band 9 package
         run: |
-          set -euo pipefail
-          OUT="$RUNNER_TEMP/band9-rpks"
-          SIGN="$RUNNER_TEMP/band9-sign"
-          TK1="$RUNNER_TEMP/rpk-work-tk1"
-          TK1_PROBE="$RUNNER_TEMP/rpk-probe-tk1"
-          REPORT="$OUT/BUILD-REPORT.txt"
-          mkdir -p "$TK1" "$TK1_PROBE"
-
-          {
-            echo "=== Node 16 environment ==="
-            node -v
-            npm -v
-            echo "=== npm view aiot-toolkit versions ==="
-            npm view aiot-toolkit versions --json 2>&1 || true
-            echo "=== npm view @aiot-toolkit/packager versions ==="
-            npm view @aiot-toolkit/packager versions --json 2>&1 || true
-          } >> "$REPORT" 2>&1
-
-          TK1_VER=$(node -e '
-            const cp = require("child_process");
-            try {
-              const raw = JSON.parse(cp.execSync("npm view aiot-toolkit versions --json", { encoding: "utf8" }));
-              const list = Array.isArray(raw) ? raw : [raw];
-              const stableV1 = list.filter(function (v) { return /^1\.\d+\.\d+$/.test(v); });
-              const anyV1 = list.filter(function (v) { return /^1\./.test(v); });
-              const pick = stableV1.length ? stableV1[stableV1.length - 1] : (anyV1.length ? anyV1[anyV1.length - 1] : "");
-              if (pick) process.stdout.write(pick);
-            } catch (e) {}
-          ')
-          echo "Selected Toolkit 1.x version: ${TK1_VER:-NONE}" | tee -a "$REPORT"
-
-          if [ -n "$TK1_VER" ]; then
-            cp -r "$RUNNER_TEMP/band9-clean-src" "$TK1/src"
-            mkdir -p "$TK1/sign/release" "$TK1/sign/debug"
-            cp "$SIGN/private.pem" "$TK1/sign/release/private.pem"
-            cp "$SIGN/certificate.pem" "$TK1/sign/release/certificate.pem"
-            cp "$SIGN/private.pem" "$TK1/sign/debug/private.pem"
-            cp "$SIGN/certificate.pem" "$TK1/sign/debug/certificate.pem"
-            cp "$SIGN/private.pem" "$TK1/sign/private.pem"
-            cp "$SIGN/certificate.pem" "$TK1/sign/certificate.pem"
-            printf '{"name":"tk1","version":"0.7.0","private":true}\n' > "$TK1/package.json"
-
-            echo "=== Installing aiot-toolkit@$TK1_VER ===" >> "$REPORT"
-            if (cd "$TK1" && npm install --no-audit --no-fund "aiot-toolkit@$TK1_VER") >> "$REPORT" 2>&1; then
-              BIN_NAME=$(node -e '
-                const p = require(process.argv[1]);
-                const b = p.bin;
-                if (typeof b === "string") process.stdout.write("aiot-toolkit");
-                else if (b && typeof b === "object") process.stdout.write(Object.keys(b)[0] || "aiot");
-                else process.stdout.write("aiot");
-              ' "$TK1/node_modules/aiot-toolkit/package.json")
-              echo "Toolkit 1.x bin: $BIN_NAME" | tee -a "$REPORT"
-              (cd "$TK1" && "./node_modules/.bin/$BIN_NAME" --help || true) >> "$REPORT" 2>&1
-
-              # 1. Toolkit 1.x full BlueBandMap (192x192 icon, no config-watch.json, v41).
-              node -e '
-                const fs = require("fs");
-                const p = process.argv[1];
-                const m = JSON.parse(fs.readFileSync(p, "utf8"));
-                m.versionCode = 41;
-                m.minAPILevel = 1;
-                fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-              ' "$TK1/src/manifest.json"
-              sed -i 's/RPK 0.7.0</RPK 0.7.0 (v41 TK1)</g' "$TK1/src/pages/index/index.ux"
-              echo "=== Building 1-tk1x-full-v41.rpk ===" >> "$REPORT"
-              if (cd "$TK1" && rm -rf build dist && ("./node_modules/.bin/$BIN_NAME" release || "./node_modules/.bin/$BIN_NAME" build)) >> "$REPORT" 2>&1; then
-                rpk=$(ls "$TK1"/dist/*.rpk "$TK1"/build/*.rpk 2>/dev/null | head -n 1 || true)
-                if [ -n "$rpk" ]; then cp "$rpk" "$OUT/1-tk1x-full-v41.rpk"; fi
-              fi
-
-              # 2. Toolkit 1.x minimal interconnect probe (192x192 icon, no config-watch.json, v42).
-              cp -a "$TK1/package.json" "$TK1/node_modules" "$TK1/sign" "$TK1_PROBE/"
-              mkdir -p "$TK1_PROBE/src/common" "$TK1_PROBE/src/pages/index"
-              cp "$TK1/src/app.ux" "$TK1_PROBE/src/"
-              cp "$RUNNER_TEMP/band9-icon-192.png" "$TK1_PROBE/src/common/icon.png"
-              cat > "$TK1_PROBE/src/manifest.json" <<'EOF'
-          {
-            "package": "dev.lordierclaw.bluebandmap.band",
-            "name": "BlueBandMap",
-            "versionName": "0.7.0",
-            "versionCode": 42,
-            "minAPILevel": 1,
-            "minPlatformVersion": 1000,
-            "icon": "/common/icon.png",
-            "deviceTypeList": ["watch"],
-            "features": [
-              { "name": "system.interconnect" }
-            ],
-            "config": { "logLevel": "off", "designWidth": 192 },
-            "router": {
-              "entry": "pages/index",
-              "pages": { "pages/index": { "component": "index" } }
-            }
-          }
-          EOF
-              cat > "$TK1_PROBE/src/pages/index/index.ux" <<'EOF'
-          <template>
-            <div class="page">
-              <text class="title">BAND 9 TK1</text>
-              <text class="status">{{ status }}</text>
-              <text class="detail">{{ lastMsg }}</text>
-            </div>
-          </template>
-          <script>
-          import interconnect from "@system.interconnect"
-          var conn = null
-          export default {
-            private: {
-              status: "WAITING",
-              lastMsg: "TK1 v42"
-            },
-            onReady() {
-              var page = this
-              try {
-                conn = interconnect.instance()
-                conn.onopen = function () { page.status = "CONNECTED" }
-                conn.onclose = function () { page.status = "CLOSED" }
-                conn.onmessage = function (ev) {
-                  var msg = ev && ev.data !== undefined ? ev.data : ev
-                  if (typeof msg === "string") { try { msg = JSON.parse(msg) } catch (e) { return } }
-                  if (!msg || msg.v !== 1 || msg.src !== "ios" || !msg.id) return
-                  if (msg.type === "message") {
-                    page.lastMsg = String(msg.topic || "msg")
-                    try { conn.send({ data: { v: 1, id: msg.id, src: "band", type: "ack" } }) } catch (e) {}
-                    if (msg.topic === "system.echo" && msg.body && typeof msg.body.text === "string") {
-                      page.lastMsg = msg.body.text
-                      try {
-                        conn.send({ data: { v: 1, id: "b-" + Date.now(), src: "band", type: "message",
-                          topic: "system.echo", body: { text: msg.body.text } } })
-                      } catch (e) {}
-                    }
-                  }
-                }
-                conn.getReadyState({
-                  success: function (r) { if (r && r.status === 1) page.status = "CONNECTED" }
-                })
-              } catch (e) {
-                page.status = "ERR"
-              }
-            },
-            onDestroy() {
-              if (!conn) return
-              conn.onopen = null
-              conn.onclose = null
-              conn.onmessage = null
-              conn = null
-            }
-          }
-          </script>
-          <style>
-          .page { width: 192px; height: 490px; flex-direction: column; justify-content: center; align-items: center; background-color: #07162b; }
-          .title { font-size: 22px; font-weight: bold; color: #ffffff; }
-          .status { margin-top: 16px; font-size: 16px; font-weight: bold; color: #5dffb0; }
-          .detail { margin-top: 12px; font-size: 14px; color: #a9bdd6; text-align: center; width: 168px; }
-          </style>
-          EOF
-              echo "=== Building 2-tk1x-probe-v42.rpk ===" >> "$REPORT"
-              if (cd "$TK1_PROBE" && rm -rf build dist && ("./node_modules/.bin/$BIN_NAME" release || "./node_modules/.bin/$BIN_NAME" build)) >> "$REPORT" 2>&1; then
-                rpk=$(ls "$TK1_PROBE"/dist/*.rpk "$TK1_PROBE"/build/*.rpk 2>/dev/null | head -n 1 || true)
-                if [ -n "$rpk" ]; then cp "$rpk" "$OUT/2-tk1x-probe-v42.rpk"; fi
-              fi
-            fi
+          set -o pipefail
+          file="bluebandmap-band9-v$BAND9_VERSION_CODE.rpk"
+          cd "$RUNNER_TEMP"
+          if "$GITHUB_WORKSPACE/apps/band/scripts/build-band9-rpk.sh" "$BAND9_VERSION_CODE" "$PWD/$file" 2>&1 | tee BUILD-REPORT.txt; then
+            echo "::notice title=$file::$(stat -c %s "$file") bytes, SHA-256 $(sha256sum "$file" | cut -c1-64). $(tail -n 1 BUILD-REPORT.txt)"
+          else
+            # The log of a workflow can be read only after signing in; an annotation is public.
+            reason=$(tail -n 60 BUILD-REPORT.txt | cut -c1-200)
+            reason=${reason//'%'/%25}
+            echo "::error title=Band 9 package::${reason//$'\n'/%0A}"
+            exit 1
           fi
 
-          {
-            echo "=== Built Band 9 RPK variants ==="
-            ls -lh "$OUT"
-            for f in "$OUT"/*.rpk; do
-              [ -f "$f" ] || continue
-              echo "========================================"
-              echo "FILE: $(basename "$f")"
-              unzip -l "$f" | grep -E 'pages/index|app\.js|manifest|build\.txt|icon\.png|Length' || true
-              echo "--- manifest.json ---"
-              unzip -p "$f" manifest.json 2>/dev/null || true
-              echo ""
-              echo "--- app.js (head 240 chars) ---"
-              unzip -p "$f" app.js 2>/dev/null | head -c 240 || true
-              echo ""
-              echo "--- pages/index/index.js (head 240 chars) ---"
-              unzip -p "$f" pages/index/index.js 2>/dev/null | head -c 240 || true
-              echo ""
-            done
-          } | tee -a "$REPORT"
-
-      - name: Upload Band 9 RPK variants
+      - name: Upload the Band 9 package
         uses: actions/upload-artifact@v4
         with:
-          name: band9-rpks
+          name: band9-rpk-v${{ env.BAND9_VERSION_CODE }}
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/band9-rpks/*.rpk
-            ${{ runner.temp }}/band9-rpks/BUILD-REPORT.txt
+            ${{ runner.temp }}/bluebandmap-band9-v*.rpk
+            ${{ runner.temp }}/BUILD-REPORT.txt
