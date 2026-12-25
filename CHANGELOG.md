@@ -4,7 +4,7 @@
 
 With iOS 0.6.0 (48) a Band 9 opened the full package built with toolkit 1.1.4 (versionCode 41) and kept it open, but its page stayed on "ĐANG CHỜ KẾT NỐI…" and answered nothing. This package corrects the page. Not yet tried on hardware.
 
-- Leave the waiting screen on `onopen` or on any valid message from the phone, not only when `getReadyState` reports it, because the Band 9 does not follow Xiaomi's documentation there (ADR 0026).
+- Leave the waiting screen on `onopen` or on any valid message from the phone, not only when `getReadyState` reports it, because the Band 9 probably does not answer it as Xiaomi documents (the most likely cause, not proven; ADR 0026).
 - Ask the phone with `system.hello` every 2 s while waiting. iOS 0.6.0 (48) already acknowledges it.
 - Keep listening after a lost link. Until now the page needed `getReadyState` to hear anything again.
 - Open the channel again when the Band did not offer one at the start.

@@ -40,8 +40,9 @@ jobs:
           if "$GITHUB_WORKSPACE/apps/band/scripts/build-band9-rpk.sh" "$BAND9_VERSION_CODE" "$PWD/$file" 2>&1 | tee BUILD-REPORT.txt; then
             echo "::notice title=$file::$(stat -c %s "$file") bytes, SHA-256 $(sha256sum "$file" | cut -c1-64). $(tail -n 1 BUILD-REPORT.txt)"
           else
-            # The log of a workflow can be read only after signing in; an annotation is public.
-            reason=$(tail -n 60 BUILD-REPORT.txt | cut -c1-200)
+            # The log of a workflow can be read only after signing in; an annotation is public. GitHub
+            # cuts it after 4,096 characters, so the warnings of npm and the toolkit are left out.
+            reason=$(sed -E '/^(npm WARN|\[(WARN|INFO)\])/d' BUILD-REPORT.txt | tail -n 60 | cut -c1-200)
             reason=${reason//'%'/%25}
             echo "::error title=Band 9 package::${reason//$'\n'/%0A}"
             exit 1

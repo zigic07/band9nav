@@ -44,7 +44,7 @@ The waiting screen shows what the Band passed on, for example `mở 0 · hỏi k
 | Word | Meaning |
 |---|---|
 | `mở` | Number of `onopen` calls |
-| `hỏi` | Last answer of `getReadyState`: `…` none yet, `không có` the function is missing, `2` not connected, `lỗi N` failed |
+| `hỏi` | Last answer of `getReadyState`: `…` none yet, `không có` the function is missing, `2` not connected, `lỗi N` failed; an answer in another form is shown as it came, with `?` after it |
 | `tin` | Number of messages from the phone, valid or not |
 | `gửi` | Last failed send or last `system.hello`: `ok`, or the error code (`1006` not connected, `204` timeout, `?` no code) |
 | `đóng`, `lỗi` | Code of the last `onclose` and `onerror` |
@@ -85,3 +85,4 @@ If the waiting screen stays, photograph it and export the Debug log:
 
 - Which of the signs a Band 9 with firmware 2.3.98 gives.
 - Whether the Band repeats `onopen` when the phone comes back.
+- Whether the Band ever starts a new page before it destroys the old one, for example on 20/4 while the app is open. The old page would then clear the handlers of the new one, because both share the channel, and the new page would hear nothing until the app is closed and opened again.

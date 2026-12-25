@@ -576,7 +576,7 @@ test("waiting page probes immediately with one in flight and owns one retry time
   }
 })
 
-// Band 9 firmware does not answer getReadyState the way Xiaomi documents it (ADR 0026).
+// Band 9 firmware probably does not answer getReadyState the way Xiaomi documents it (ADR 0026).
 // Each entry is one way in which it can let the page down.
 const UNHELPFUL_READY_STATES = {
   missing: undefined,

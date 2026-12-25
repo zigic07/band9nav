@@ -13,7 +13,7 @@ Hai phần phải đi cùng nhau: app iPhone 0.6.0 chỉ làm việc với RPK 0
 | App iPhone: tìm kiếm địa điểm | Đã chạy trên iPhone thật |
 | Kết nối iPhone ↔ Band 9, xác thực, đọc pin và firmware | Đã chạy trên Band 9 thật (firmware 2.3.98) |
 | BlueBandMap mở và chạy trên vòng | Ngày 25/12/2026 (firmware 2.3.98, app iPhone bản 48, RPK v41): vòng **mở được app và app đứng yên** |
-| App trên vòng nhận ra iPhone | Bản v41 kẹt ở màn “ĐANG CHỜ KẾT NỐI…”. Bản v46 sửa lỗi này, **chưa thử trên vòng thật** |
+| App trên vòng nhận ra iPhone | Bản v41 kẹt ở màn “ĐANG CHỜ KẾT NỐI…”. Bản v46 được viết để sửa lỗi này, **chưa thử trên vòng thật** |
 | Dẫn đường trên vòng | **Chưa thử được**, vì app trên vòng phải nhận ra iPhone trước |
 | Vùng an toàn ở hai đầu bo tròn của màn hình | Ước lượng theo hình học từ Band 10, chưa đo trên Band 9 thật |
 
@@ -21,9 +21,9 @@ Hai phần phải đi cùng nhau: app iPhone 0.6.0 chỉ làm việc với RPK 0
 
 1. Band 9 đã ghép trong Mi Fitness trên iPhone.
 2. Cài **AstroBox** từ App Store.
-3. Tải RPK: vào tab **Actions** của repo → **Band package checks** → lần chạy mới nhất → artifact `band9-rpk-v46` (cần đăng nhập GitHub), giải nén được `bluebandmap-band9-v46.rpk`. Chép file này sang iPhone bằng iCloud Drive, AirDrop hoặc cáp, lưu vào ứng dụng Tệp.
-4. Trong AstroBox: thêm thiết bị (đăng nhập tài khoản Xiaomi để lấy thiết bị và AuthKey) và kết nối band. Nếu trên vòng đã có BlueBandMap thì **gỡ bản cũ trước**, vì mỗi lần dựng RPK được ký bằng một chứng chỉ mới. Sau đó chọn cài file `.rpk`.
-5. AstroBox báo **Installed successfully** là xong. Nếu trước đó đã cài bản khác, mở app iPhone và bấm **Reset trusted fingerprint** một lần trước khi kết nối. Trên Band 9 ghép với iPhone, biểu tượng app cài thêm bị ẩn khỏi danh sách ứng dụng, nên đừng tìm nó trên vòng. App iPhone sẽ tự mở BlueBandMap trên vòng khi kết nối (bước 6).
+3. Tải RPK: vào tab **Actions** của repo → **Band package checks** → lần chạy mới nhất **có dấu xanh** → artifact `band9-rpk-v46` (cần đăng nhập GitHub), giải nén được `bluebandmap-band9-v46.rpk`. Chép file này sang iPhone bằng iCloud Drive, AirDrop hoặc cáp, lưu vào ứng dụng Tệp.
+4. Band chỉ nhận một phiên tại một thời điểm: nếu app iPhone BlueBandMap đang nối với vòng, bấm **Ngắt kết nối** trước, rồi đóng hẳn BlueBandMap và Mi Fitness. Trong AstroBox: thêm thiết bị (đăng nhập tài khoản Xiaomi để lấy thiết bị và AuthKey) và kết nối band. Nếu trên vòng đã có BlueBandMap thì **gỡ bản cũ trước**, vì mỗi lần dựng RPK được ký bằng một chứng chỉ mới. Sau đó chọn cài file `.rpk`.
+5. AstroBox báo **Installed successfully** là xong. Nếu trước đó đã cài bản khác, mở app iPhone và bấm **Reset trusted fingerprint** một lần trước khi kết nối. Nếu app iPhone nhắc cài `band9nav-0.7.0.rpk` thì vẫn cài `bluebandmap-band9-v46.rpk`: tên trong thông báo là tên cũ, đừng dùng file cũ đó. Trên Band 9 ghép với iPhone, biểu tượng app cài thêm bị ẩn khỏi danh sách ứng dụng, nên đừng tìm nó trên vòng. App iPhone sẽ tự mở BlueBandMap trên vòng khi kết nối (bước 6).
 
 Nếu bước này thất bại thì dừng lại và báo lỗi hiển thị, vì các bước sau phụ thuộc vào nó.
 
@@ -37,7 +37,7 @@ Nếu bước này thất bại thì dừng lại và báo lỗi hiển thị, v
    - **Repository checks**: kiểm thử gói Swift, RPK và các kiểm tra khác trên Linux.
 3. Khi **Band 9 IPA** chạy xong, tải artifact `band9nav-ipa`, giải nén được `Band9Nav-unsigned.ipa`.
 
-Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file cài; các workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai. Nếu chú thích ghi `Swift packages: Not downloaded` thì GitHub đang tạm từ chối tải thư viện, không phải lỗi mã nguồn: đợi một lúc rồi bấm **Re-run failed jobs**.
+Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file IPA, **Band package checks** đỏ nghĩa là chưa có file RPK; các workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai. Nếu chú thích ghi `Swift packages: Not downloaded` thì GitHub đang tạm từ chối tải thư viện, không phải lỗi mã nguồn: đợi một lúc rồi bấm **Re-run failed jobs**.
 
 Không đưa AuthKey, khóa Vietmap hay file `manifest.sqlite` lên repo. Các khóa chỉ nhập trong app.
 
@@ -73,7 +73,7 @@ Vẫn có thể nhập tọa độ trực tiếp trong **Cấu hình → Điểm
 2. Trong app iPhone: **Kết nối** → chọn Band 9. App iPhone tự ra lệnh mở BlueBandMap trên vòng. Lần đầu app sẽ ghi nhớ dấu vân tay RPK.
 3. Nếu vòng không mở BlueBandMap: thoát app đang mở trên vòng (ví dụ G Navigation) để vòng về mặt đồng hồ, bấm **Kích hoạt app trên vòng** ở mục RPK trust và để iPhone cạnh vòng khoảng 10–15 giây. App ngắt kết nối, xác thực một lần như máy Android, rồi tự nối lại như iPhone và mở BlueBandMap. Trong lúc đó vòng báo mất kết nối là bình thường.
 4. Những lần sau thử **Mở app trên vòng** trước. Chỉ kích hoạt lại khi vòng không mở, ví dụ sau khi cài RPK mới.
-5. Trên vòng, màn “ĐANG CHỜ KẾT NỐI…” phải đổi thành “CHỜ LỆNH TỪ IPHONE…” trong khoảng 3 giây. Nếu không đổi, chụp ảnh màn hình vòng, xem mục dưới.
+5. Trên vòng, màn “ĐANG CHỜ KẾT NỐI…” phải đổi thành “CHỜ LỆNH TỪ IPHONE…” trong khoảng 3 giây. Nếu không đổi, chụp ảnh màn hình vòng **và xuất log ngay, trước khi tắt app iPhone**; cách làm ở mục dưới.
 6. Bấm **Bắt đầu điều hướng** và kiểm tra bản đồ trên band. Nếu app trên vòng đã bị đóng, nút này mở lại nó trước.
 
 Khi vòng vẫn chờ kết nối, dòng chữ trắng dưới số phiên bản cho biết vòng đã nhận được gì, ví dụ `mở 0 · hỏi không có · tin 0 · gửi ok`:
@@ -81,14 +81,14 @@ Khi vòng vẫn chờ kết nối, dòng chữ trắng dưới số phiên bản
 | Chữ | Nghĩa |
 |---|---|
 | `mở` | Số lần vòng báo iPhone đã kết nối |
-| `hỏi` | Vòng trả lời gì khi app hỏi trạng thái kết nối: `…` là chưa trả lời, `không có` là vòng thiếu chức năng này, `2` là chưa kết nối |
+| `hỏi` | Vòng trả lời gì khi app hỏi trạng thái kết nối: `…` là chưa trả lời, `không có` là vòng thiếu chức năng này, `2` là chưa kết nối, `lỗi` kèm mã là vòng báo lỗi khi được hỏi |
 | `tin` | Số tin nhận được từ iPhone |
 | `gửi` | Lần gửi gần nhất sang iPhone: `ok` hoặc mã lỗi (`1006` là chưa kết nối, `204` là hết giờ) |
 | `đóng`, `lỗi` | Mã của lần mất kết nối hoặc lỗi gần nhất |
 
-Dòng `không mở được kênh` nghĩa là vòng không cho app mở kênh liên lạc với iPhone.
+Dấu `?` nghĩa là vòng không cho biết mã hoặc trả lời khác tài liệu. Dòng `không mở được kênh` nghĩa là vòng không cho app mở kênh liên lạc với iPhone.
 
-Nếu vẫn không mở được, xuất log ngay sau khi thử: **Export debug log** → **Log tóm tắt (.txt)**. Phần `bandLog` ghi từng lần xác thực, danh sách app vòng trả về, lệnh mở đã gửi, lý do nếu bị từ chối và lúc mất kết nối. Log không chứa AuthKey, nhưng có tên các app cài thêm trên vòng.
+Nếu vòng không mở app hoặc vẫn chờ kết nối, xuất log ngay sau khi thử: **Export debug log** → **Log tóm tắt (.txt)**. Phần `bandLog` ghi từng lần xác thực, danh sách app vòng trả về, lệnh mở đã gửi, lý do nếu bị từ chối và lúc mất kết nối. Log không chứa AuthKey, nhưng có tên các app cài thêm trên vòng.
 
 Khi gửi log, hãy nén trước: trong ứng dụng **Tệp**, nhấn giữ file → **Nén**, rồi gửi file `.zip`. File `.txt` tải về từ Zalo Web từng chỉ còn 1.025 byte đầu, mất phần quan trọng.
 
