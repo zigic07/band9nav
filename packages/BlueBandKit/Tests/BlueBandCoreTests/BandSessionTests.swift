@@ -187,6 +187,50 @@ final class BandSessionTests: XCTestCase {
         await session.disconnect()
     }
 
+    func testLaunchApplicationDoesNotTakeARefusedListForAnEmptyOne() async throws {
+        let transport = try readyTransport()
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+        try await session.connect(candidate: band, authKey: authKey)
+        _ = try await session.requestProofData()
+        let launch = Task { try await session.launchApplication(timeout: .seconds(30)) }
+        await waitForLog(session, containing: "tx 20/0")
+
+        await transport.yield(plain(BandCommand(type: 20, subtype: 0, status: 1)))
+
+        let result = try await launch.value
+        XCTAssertEqual(result, .noAnswer)
+        XCTAssertEqual(logLines(session).suffix(2), ["rx 20/0 appList status=1", "launch result=noAnswer"])
+        await session.disconnect()
+    }
+
+    func testLaunchApplicationFailsWhenTheConnectionEndsBeforeTheListArrives() async throws {
+        for end in ["link", "owner", "task"] {
+            let transport = try readyTransport()
+            let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+            try await session.connect(candidate: band, authKey: authKey)
+            _ = try await session.requestProofData()
+            let launch = Task { try await session.launchApplication(timeout: .seconds(30)) }
+            await waitForLog(session, containing: "tx 20/0")
+
+            switch end {
+            case "link": await transport.finishIncoming()
+            case "owner": await session.disconnect()
+            default: launch.cancel()
+            }
+
+            do {
+                let result = try await launch.value
+                XCTFail("\(end): \(result) says that the Band did not answer")
+            } catch {
+                XCTAssertEqual(error as? BandSessionError, .disconnected, end)
+            }
+            XCTAssertEqual(
+                logLines(session).last { $0.hasPrefix("launch") }, "launch result=failed reason=disconnected", end
+            )
+            await session.disconnect()
+        }
+    }
+
     func testLaunchApplicationRequiresAnAuthenticatedSession() async {
         let session = makeSession(central: SessionCentral(), factory: TransportFactory([]))
         do {
@@ -363,6 +407,21 @@ final class BandSessionTests: XCTestCase {
 
     /// Only the end of the link ends a visit early. A question that could not be sent must neither
     /// shorten it nor look as if the Band had hung up.
+    func testAndroidVisitDoesNotCountAQuestionThatTheBandRefused() async throws {
+        let transport = SessionTransport(responses: [
+            [watchMessage(hmac: try validWatchHMAC())],
+            [BandTransportMessage(channel: 1, opcode: 1, body: Data([0x08, 0x01, 0x10, 0x1B]))],
+            [],
+            [try encrypted(BandCommand(type: 2, subtype: 1, status: 3).encode())],
+            [try encrypted(BandCommand(type: 2, subtype: 2, status: 0).encode())],
+        ])
+        let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
+
+        try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(200))
+
+        XCTAssertEqual(logLines(session).last, "visit identity=android result=held answered=2/2")
+    }
+
     func testAndroidVisitLastsWhenAQuestionCannotBeSent() async throws {
         let transport = try signedInTransport(failsFromSend: 3)
         let session = makeSession(central: SessionCentral(), factory: TransportFactory([transport]))
@@ -616,6 +675,26 @@ final class BandSessionTests: XCTestCase {
     }
 
     private var band: BandCandidate { BandCandidate(id: UUID(), name: "Band 9", rssi: -50) }
+
+    /// The answer to it looks like ours, so only this line tells that "confirm=true" may not be about us.
+    func testLogShowsThatAnotherAppSignsInWhileOursWaitsForItsAnswer() async throws {
+        let foreign = watchMessage(hmac: Data(repeating: 0xAB, count: 32))
+        let confirmed = BandTransportMessage(
+            channel: 1, opcode: 1, body: Data([0x08, 0x01, 0x10, 0x1B, 0x1A, 0x05, 0x8A, 0x02, 0x02, 0x08, 0x01])
+        )
+        for (answers, result) in [([foreign, confirmed], "ok confirm=true"), ([foreign], "failed reason=unanswered")] {
+            let transport = SessionTransport(responses: [[watchMessage(hmac: try validWatchHMAC())], answers])
+            let session = makeSession(
+                central: SessionCentral(), factory: TransportFactory([transport]), signInTimeout: .milliseconds(300)
+            )
+
+            try await session.visitAsAndroid(candidate: band, authKey: authKey, hold: .milliseconds(50))
+
+            XCTAssertEqual(logLines(session).prefix(2), [
+                "rx 1/26 signInAnswer", "signIn identity=android result=\(result)",
+            ])
+        }
+    }
 
     private func plain(_ command: BandCommand) -> BandTransportMessage {
         BandTransportMessage(channel: 1, opcode: 1, body: command.encode())

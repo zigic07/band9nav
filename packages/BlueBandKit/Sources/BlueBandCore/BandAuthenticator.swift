@@ -69,14 +69,19 @@ public struct BandAuthenticator: Sendable {
         self.cipher = cipher
     }
 
+    /// `onOtherSignIn` gets each 1/26 that arrives while our 1/27 waits for its answer. Another app
+    /// on this phone is signing in then, and the 1/27 that ends our wait may be the answer to it.
     public func authenticate(
         authKey: AuthKey,
         transport: any BandTransportProtocol,
-        platform: CompanionPlatform = .iOS
+        platform: CompanionPlatform = .iOS,
+        onOtherSignIn: @escaping @Sendable (BandCommand) -> Void = { _ in }
     ) async throws -> AuthenticationResult {
         try await withThrowingTaskGroup(of: AuthenticationResult.self) { group in
             group.addTask { [self] in
-                try await runExchange(authKey: authKey, transport: transport, platform: platform)
+                try await runExchange(
+                    authKey: authKey, transport: transport, platform: platform, onOtherSignIn: onOtherSignIn
+                )
             }
             group.addTask { [timeout] in
                 try await Task.sleep(for: timeout)
@@ -104,7 +109,8 @@ public struct BandAuthenticator: Sendable {
     private func runExchange(
         authKey: AuthKey,
         transport: any BandTransportProtocol,
-        platform: CompanionPlatform
+        platform: CompanionPlatform,
+        onOtherSignIn: (BandCommand) -> Void
     ) async throws -> AuthenticationResult {
         try await transport.configure()
         var iterator = await transport.incoming().makeAsyncIterator()
@@ -137,7 +143,8 @@ public struct BandAuthenticator: Sendable {
             opcode: 1,
             body: BandCommands.authStep3(encryptedNonces: proof, encryptedDeviceInfo: encryptedInfo).encode()
         )
-        return AuthenticationResult(keys: keys, answer: try await waitForSuccess(from: &iterator))
+        let answer = try await waitForSuccess(from: &iterator, onOtherSignIn: onOtherSignIn)
+        return AuthenticationResult(keys: keys, answer: answer)
     }
 
     private func nextWatchNonce(
@@ -154,7 +161,8 @@ public struct BandAuthenticator: Sendable {
     }
 
     private func waitForSuccess(
-        from iterator: inout AsyncThrowingStream<BandTransportMessage, Swift.Error>.AsyncIterator
+        from iterator: inout AsyncThrowingStream<BandTransportMessage, Swift.Error>.AsyncIterator,
+        onOtherSignIn: (BandCommand) -> Void
     ) async throws -> String? {
         while true {
             let next: BandTransportMessage?
@@ -164,8 +172,9 @@ public struct BandAuthenticator: Sendable {
                 throw BandAuthenticationError.linkLost
             }
             guard message.channel == 1, message.opcode == 1,
-                  let command = try? BandCommand.decode(message.body),
-                  command.type == 1, command.subtype == 27 else { continue }
+                  let command = try? BandCommand.decode(message.body), command.type == 1 else { continue }
+            if command.subtype == 26 { onOtherSignIn(command) }
+            guard command.subtype == 27 else { continue }
             if let status = try BandCommands.authStatus(command), status != 0 {
                 throw BandAuthenticationError.rejected(status: status)
             }

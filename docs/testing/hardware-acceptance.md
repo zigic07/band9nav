@@ -26,11 +26,11 @@ Test with the supported matrix only: one iPhone running iOS 17 or later, one Xia
 
 Device: Xiaomi Smart Band 9, firmware 2.3.98, paired with an iPhone. Mi Fitness, AstroBox and G Navigation stay closed. The cases are described in [ADR 0024](../adr/0024-phone-launches-band-app.md#hardware-acceptance-cases) and [ADR 0025](../adr/0025-android-visit-before-launch.md#hardware-acceptance-cases).
 
-| Case | Expected result with iOS 0.6.0 (47) | Result |
+| Case | Expected result with iOS 0.6.0 (47) or later | Result |
 |---|---|---|
 | 0025-1 Normal connection | Works as in build 46; no log line says `identity=android` | Not run |
 | 0025-2 "Mở app trên vòng" before activation | Comparison for the next case | Not run |
-| 0025-3 "Kích hoạt app trên vòng" | BlueBandMap opens and stays open; `rx 20/6` names it | Not run |
+| 0025-3 "Kích hoạt app trên vòng" | BlueBandMap opens and stays open; `rx 20/6` names it | Open. A cut log of 2026-12-25 has `rx 20/6` from the probe RPK (42) 0.8 s after `tx 20/4`, but not the visit ([details](../adr/0025-android-visit-before-launch.md#first-hardware-log)) |
 | 0025-4 Reopen later without activation | Opens | Not run |
 | 0025-5 Reopen after a Band restart | Opens | Not run |
 | 0025-6 "Ngắt kết nối" during activation | Stays disconnected | Not run |

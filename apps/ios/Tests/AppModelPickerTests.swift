@@ -1265,11 +1265,10 @@ final class AppModelPickerTests: XCTestCase {
     }
 
     func testActivationReturnsAsAnIPhoneEvenWhenTheBandRefusesTheAndroidSignIn() async throws {
-        let link = LaunchBandScript(installed: [band9Identity], refusedSignIns: [2])
-        let model = try makeActivationModel(link)
+        let link = LaunchBandScript(installed: [band9Identity], refusedSignIns: [2], appAnswers: false)
+        let model = try makeActivationModel(link, answerLimit: .milliseconds(300))
         defer { Task { await model.disconnect() } }
         await model.connect(to: candidate)
-        await waitUntil { model.rpkState == .ready }
 
         await model.activateBandApplication()
 
@@ -1278,6 +1277,23 @@ final class AppModelPickerTests: XCTestCase {
         XCTAssertNotEqual(model.sessionState, .idle)
         XCTAssertTrue(model.errorMessage?.contains("Android") == true, model.errorMessage ?? "nil")
         XCTAssertTrue(model.errorMessage?.contains("Debug log") == true, model.errorMessage ?? "nil")
+
+        model.consume(.connected)
+        XCTAssertNil(model.errorMessage, "the app answered after all")
+        await model.disconnect()
+    }
+
+    func testActivationShowsNoErrorWhenTheAppAnswersAlthoughTheAndroidSignInWasRefused() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], refusedSignIns: [2])
+        let model = try makeActivationModel(link)
+        defer { Task { await model.disconnect() } }
+        await model.connect(to: candidate)
+        await waitUntil { model.rpkState == .ready }
+
+        await model.activateBandApplication()
+
+        XCTAssertEqual(model.rpkState, .ready)
+        XCTAssertNil(model.errorMessage)
         await model.disconnect()
     }
 
@@ -1335,7 +1351,7 @@ final class AppModelPickerTests: XCTestCase {
     }
 
     func testActivationSaysThatTheLinkWasLostWhenTheBandHangsUpAfterTheLaunch() async throws {
-        let link = LaunchBandScript(installed: [band9Identity], appAnswers: false, hangsUpAfterLaunch: 2)
+        let link = LaunchBandScript(installed: [band9Identity], appAnswers: false, hangsUpAfter: ("20/4", 2))
         let model = try makeActivationModel(link)
         defer { Task { await model.disconnect() } }
         await model.connect(to: candidate)
@@ -1346,6 +1362,72 @@ final class AppModelPickerTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(3), "nothing can answer on a lost link")
         XCTAssertEqual(model.rpkState, .locked)
         XCTAssertTrue(model.errorMessage?.contains("Mất kết nối") == true, model.errorMessage ?? "nil")
+        await model.disconnect()
+    }
+
+    /// The link can end before the phone listens for it, so nothing reports that to the screen.
+    func testActivationSaysThatTheLinkWasLostWhenTheBandHangsUpBeforeTheLaunch() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], hangsUpAfter: ("2/1", 3))
+        let model = try makeActivationModel(link, settle: .milliseconds(100))
+        defer { Task { await model.disconnect() } }
+        await model.connect(to: candidate)
+
+        await model.activateBandApplication()
+
+        let launches = await link.launchCount
+        XCTAssertEqual(launches, 1, "only the launch on connect")
+        XCTAssertTrue(model.errorMessage?.contains("Mất kết nối") == true, model.errorMessage ?? "nil")
+        await model.disconnect()
+    }
+
+    func testOpeningTheAppSaysThatTheLinkWasLostWhileTheListWasAwaited() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], listAnswer: .nothing, hangsUpAfter: ("20/0", 1))
+        let model = try makeActivationModel(link)
+        defer { Task { await model.disconnect() } }
+
+        await model.connect(to: candidate)
+        XCTAssertTrue(model.errorMessage?.contains("Mất kết nối") == true, model.errorMessage ?? "nil")
+
+        await model.openBandApplication()
+        XCTAssertTrue(model.errorMessage?.contains("Mất kết nối") == true, model.errorMessage ?? "nil")
+        await model.disconnect()
+    }
+
+    func testStartingNavigationSaysThatTheLinkWasLostWhileTheAppWasAwaited() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], appAnswers: false, hangsUpAfter: ("20/4", 2))
+        let model = try makeActivationModel(link)
+        defer { Task { await model.disconnect() } }
+        await model.connect(to: candidate)
+
+        await model.startNavigationOpeningBandApplication()
+
+        XCTAssertFalse(model.isNavigationRunning)
+        XCTAssertTrue(model.errorMessage?.contains("Mất kết nối") == true, model.errorMessage ?? "nil")
+        await model.disconnect()
+    }
+
+    func testDisconnectingWhileTheListIsAwaitedLeavesNoMessage() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], listAnswer: .nothing)
+        let model = try makeActivationModel(link)
+        let connecting = Task { await model.connect(to: candidate) }
+        await waitUntil { model.bandLog.contains { $0.stage == "tx 20/0" } }
+
+        await model.disconnect()
+        await connecting.value
+
+        XCTAssertEqual(model.sessionState, .idle)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testConnectingToAnAppThatIsAlreadyOpenNeedsNoList() async throws {
+        let link = LaunchBandScript(installed: [band9Identity], listAnswer: .refusal, isOpenAtConnect: true)
+        let model = try makeActivationModel(link)
+        defer { Task { await model.disconnect() } }
+
+        await model.connect(to: candidate)
+        await waitUntil { model.rpkState == .ready }
+
+        XCTAssertNil(model.errorMessage)
         await model.disconnect()
     }
 
@@ -1959,6 +2041,8 @@ private actor LaunchBandTransport: BandTransportProtocol {
 
 /// One Band across several connections: every sign-in is recorded with the identity it carried.
 private actor LaunchBandScript {
+    enum ListAnswer { case apps, refusal, nothing }
+
     static let phoneNonce = Data((0x20..<0x30).map(UInt8.init))
     static let watchNonce = Data((0x30..<0x40).map(UInt8.init))
     static let device = AuthDeviceDescriptor(apiLevel: 17, phoneName: "BlueBandMap iPhone", region: "VN")
@@ -1973,9 +2057,13 @@ private actor LaunchBandScript {
     private let silentSignIns: Set<Int>
     /// Number of the sign-in after which the Band no longer answers any write.
     private let stalledConnection: Int?
+    private let listAnswer: ListAnswer
     private let appAnswers: Bool
-    /// Number of the launch after which the Band ends the link.
-    private let hangsUpAfterLaunch: Int?
+    /// The app asks for the phone's status at the end of every device proof.
+    private let isOpenAtConnect: Bool
+    /// The command, and which one of its kind, after which the Band ends the link.
+    private let hangsUpAfter: (command: String, number: Int)?
+    private var commandCounts: [String: Int] = [:]
     private let keys: SessionKeys
 
     init(
@@ -1983,15 +2071,19 @@ private actor LaunchBandScript {
         refusedSignIns: Set<Int> = [],
         silentSignIns: Set<Int> = [],
         stalledConnection: Int? = nil,
+        listAnswer: ListAnswer = .apps,
         appAnswers: Bool = true,
-        hangsUpAfterLaunch: Int? = nil
+        isOpenAtConnect: Bool = false,
+        hangsUpAfter: (command: String, number: Int)? = nil
     ) {
         self.installed = installed
         self.refusedSignIns = refusedSignIns
         self.silentSignIns = silentSignIns
         self.stalledConnection = stalledConnection
+        self.listAnswer = listAnswer
         self.appAnswers = appAnswers
-        self.hangsUpAfterLaunch = hangsUpAfterLaunch
+        self.isOpenAtConnect = isOpenAtConnect
+        self.hangsUpAfter = hangsUpAfter
         keys = try! SessionCrypto.derive(
             authKey: try! AuthKey(bytes: Data((0x00..<0x10).map(UInt8.init))),
             phoneNonce: Self.phoneNonce, watchNonce: Self.watchNonce
@@ -2004,16 +2096,16 @@ private actor LaunchBandScript {
         return true
     }
 
-    func hangsUp() -> Bool {
-        guard launchCount == hangsUpAfterLaunch else { return false }
-        launchCount += 1 // Once only.
-        return true
-    }
-
-    func replies(opcode: UInt8, body: Data) throws -> [Data] {
+    func answer(opcode: UInt8, body: Data) throws -> (replies: [Data], hangsUp: Bool) {
         let plaintext = opcode == 1 ? body
             : try SessionCrypto.cryptCTR(body, key: keys.encryptKey, cipher: PickerCipher())
-        let command = try BandCommand.decode(plaintext)
+        let command = try BandCommand.decode(plaintext), name = "\(command.type)/\(command.subtype)"
+        commandCounts[name, default: 0] += 1
+        let hangsUp = hangsUpAfter.map { $0.command == name && $0.number == commandCounts[name] } ?? false
+        return (try replies(to: command, plaintext: plaintext), hangsUp)
+    }
+
+    private func replies(to command: BandCommand, plaintext: Data) throws -> [Data] {
         switch (command.type, command.subtype) {
         case (1, 26):
             let hmac = SessionCrypto.hmacSHA256(message: Self.watchNonce + Self.phoneNonce, key: keys.decryptKey)
@@ -2030,9 +2122,15 @@ private actor LaunchBandScript {
             return [Data([0x08, 0x02, 0x10, 0x02, 0x22, 0x02, 0x1A, 0x00])]
         case (2, 1):
             return [Data([0x08, 0x02, 0x10, 0x01, 0x22, 0x08, 0x12, 0x06, 0x0A, 0x04, 0x08, 0x57, 0x10, 0x02])]
+                + (isOpenAtConnect ? installed.map { LaunchBandTransport.encodeStatusRequest($0).encode() } : [])
         case (20, 0):
             // Firmware 2.3.98 leaves this unanswered for a phone that signed in as Android.
-            return identities.last == .android ? [] : [LaunchBandTransport.encodeAppList(installed).encode()]
+            guard identities.last != .android else { return [] }
+            switch listAnswer {
+            case .apps: return [LaunchBandTransport.encodeAppList(installed).encode()]
+            case .refusal: return [BandCommand(type: 20, subtype: 0, status: 1).encode()]
+            case .nothing: return []
+            }
         case (20, 4):
             launchCount += 1
             return appAnswers ? installed.map { LaunchBandTransport.encodeStatusRequest($0).encode() } : []
@@ -2077,10 +2175,14 @@ private actor ScriptedBandTransport: BandTransportProtocol {
             guard !isClosed else { throw BandBLEError.closed }
             try await withCheckedThrowingContinuation { stalled.append($0) }
         }
-        for reply in try await script.replies(opcode: opcode, body: body) {
+        let answer = try await script.answer(opcode: opcode, body: body)
+        for reply in answer.replies {
             continuation.yield(BandTransportMessage(channel: 1, opcode: 1, body: reply))
         }
-        if await script.hangsUp() { continuation.finish() }
+        guard answer.hangsUp else { return }
+        continuation.finish()
+        // Lets the screen hear of it before the phone has finished this write.
+        for _ in 0..<50 { await Task.yield() }
     }
     func incoming() async -> AsyncThrowingStream<BandTransportMessage, Swift.Error> { stream }
     func close() async {

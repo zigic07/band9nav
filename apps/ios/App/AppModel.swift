@@ -559,7 +559,8 @@ final class AppModel: ObservableObject {
         if sessionState == .scanning { await stopScan() }
         do {
             try await openSession(with: candidate, key: key)
-            await openBandApplication()
+            // An app that was already open answers by itself and needs neither list nor launch.
+            if await openBandApplication() == .noAnswer, rpkState == .ready { errorMessage = nil }
         } catch {
             await session.disconnect()
             sessionState = .idle
@@ -596,11 +597,12 @@ final class AppModel: ObservableObject {
     /// open, the Band ignores 20/4.
     @Published private(set) var isOpeningBandApplication = false
     @Published private(set) var isStartingNavigation = false
+    /// Also true after the Band ended the link, until the owner disconnects.
+    private var isBandConnected: Bool { sessionState == .waitingForRpk || sessionState == .applicationReady }
 
     @discardableResult
     func openBandApplication() async -> BandApplicationLaunchResult? {
-        guard !isOpeningBandApplication,
-              sessionState == .waitingForRpk || sessionState == .applicationReady else { return nil }
+        guard !isOpeningBandApplication, isBandConnected else { return nil }
         isOpeningBandApplication = true
         errorMessage = nil
         defer { isOpeningBandApplication = false }
@@ -612,13 +614,21 @@ final class AppModel: ObservableObject {
             case .notInstalled:
                 errorMessage = "Chưa thấy BlueBandMap trên vòng. Hãy cài band9nav-0.7.0.rpk bằng AstroBox rồi kết nối lại."
             case .noAnswer:
-                errorMessage = "Vòng chưa trả về danh sách app nên chưa gửi được lệnh mở. Bấm “Mở app trên vòng” để thử lại."
+                errorMessage = Self.missingListMessage
             }
             return result
         } catch {
-            errorMessage = "Không gửi được lệnh mở app tới vòng."
+            errorMessage = await unlessDisconnected("Không gửi được lệnh mở app tới vòng.")
             return nil
         }
+    }
+
+    /// `message`, unless the Band has ended the link, which then is the reason. Nil when the owner did.
+    private func unlessDisconnected(_ message: String) async -> String? {
+        let isLinkOver = await session.state() == .idle
+        guard isBandConnected else { return nil }
+        return isLinkOver
+            ? "Mất kết nối với vòng. Hãy xuất Debug log, rồi ngắt kết nối và kết nối lại." : message
     }
 
     /// Like G Navigation: starting navigation sends a launch first so BlueBandMap returns to the
@@ -629,7 +639,7 @@ final class AppModel: ObservableObject {
             if errorMessage == nil { errorMessage = reason }
             return
         }
-        guard sessionState == .waitingForRpk || sessionState == .applicationReady else {
+        guard isBandConnected else {
             startNavigation()
             return
         }
@@ -644,8 +654,8 @@ final class AppModel: ObservableObject {
 
         if !wasReady {
             guard await waitForBandApplication(limit: .seconds(8)) else {
-                if sessionState != .idle, errorMessage == nil {
-                    errorMessage = "BlueBandMap trên vòng chưa sẵn sàng. Hãy thử lại."
+                if errorMessage == nil {
+                    errorMessage = await unlessDisconnected("BlueBandMap trên vòng chưa sẵn sàng. Hãy thử lại.")
                 }
                 return
             }
@@ -654,12 +664,12 @@ final class AppModel: ObservableObject {
         startNavigation()
     }
 
-    /// Any change ends the wait: the app answered, it was refused, or the Band ended the link.
+    /// Waits until the app answers, is refused (which shows a message), or has no link to answer on.
+    /// The session is asked for the link, because it may have ended before anything listened for it.
     private func waitForBandApplication(limit: Duration) async -> Bool {
         let deadline = ContinuousClock.now + limit
-        let start = rpkState
-        while rpkState != .ready, rpkState == start, sessionState != .idle, errorMessage == nil, !Task.isCancelled,
-              ContinuousClock.now < deadline {
+        while rpkState != .ready, errorMessage == nil, !Task.isCancelled, ContinuousClock.now < deadline,
+              await session.state() != .idle {
             try? await Task.sleep(for: .milliseconds(200))
         }
         return rpkState == .ready
@@ -667,16 +677,21 @@ final class AppModel: ObservableObject {
 
     /// Band 9 fork: what the activation is doing right now, nil when it is not running.
     @Published private(set) var bandActivationStatus: String?
+    // An answer from the Band app makes these three obsolete.
+    private static let missingListMessage =
+        "Vòng chưa trả về danh sách app nên chưa gửi được lệnh mở. Bấm “Mở app trên vòng” để thử lại."
     private static let silentApplicationMessage =
         "Đã thử kích hoạt nhưng BlueBandMap trên vòng chưa trả lời. Hãy xuất Debug log để kiểm tra."
+    private static let failedVisitMessage =
+        "Lượt xác thực Android không thành công nên chưa kích hoạt được. "
+        + "Hãy đóng hẳn Mi Fitness, để iPhone sát vòng rồi thử lại. Nếu vẫn vậy, hãy xuất Debug log."
 
     /// Firmware 2.3.98 is reported to open an app that an iPhone installed only after it has seen
     /// one Android sign-in (ADR 0025). Signs in as Android once, always returns as an iPhone, then
     /// opens BlueBandMap.
     func activateBandApplication() async {
         guard activationTask == nil, !isOpeningBandApplication, !isStartingNavigation, !isNavigationRunning,
-              sessionState == .waitingForRpk || sessionState == .applicationReady,
-              let band = connectedBand, let key = loadAuthKeyForConnection() else { return }
+              isBandConnected, let band = connectedBand, let key = loadAuthKeyForConnection() else { return }
         let task = Task { await runActivation(band: band, key: key) }
         activationTask = task
         await task.value
@@ -709,18 +724,12 @@ final class AppModel: ObservableObject {
 
         bandActivationStatus = "Đang mở BlueBandMap…"
         let result = await openBandApplication()
-        guard !Task.isCancelled else { errorMessage = nil; return }
-        guard isVisited || result == .notInstalled else {
-            errorMessage = "Lượt xác thực Android không thành công nên chưa kích hoạt được. "
-                + "Hãy đóng hẳn Mi Fitness, để iPhone sát vòng rồi thử lại. Nếu vẫn vậy, hãy xuất Debug log."
-            return
-        }
-        guard result == .launched else { return }
-        let isReady = await waitForBandApplication(limit: activationTiming.answerLimit)
-        guard !Task.isCancelled, !isReady, errorMessage == nil else { return }
-        errorMessage = rpkState == .locked
-            ? "Mất kết nối với vòng sau lệnh mở app. Hãy xuất Debug log, ngắt kết nối rồi kết nối lại."
-            : Self.silentApplicationMessage
+        if result == .launched { _ = await waitForBandApplication(limit: activationTiming.answerLimit) }
+        guard !Task.isCancelled, rpkState != .ready else { errorMessage = nil; return }
+        // These already show why the app is not open.
+        if case .failed = rpkState { return }
+        guard result == .launched || !isVisited, result != .notInstalled else { return }
+        errorMessage = await unlessDisconnected(isVisited ? Self.silentApplicationMessage : Self.failedVisitMessage)
     }
 
     /// Tried twice: the Band should not be left with an Android sign-in as the last one it saw.
@@ -2265,7 +2274,9 @@ final class AppModel: ObservableObject {
             renderCoordinator.reconnected()
             rpkState = .ready
             sessionState = .applicationReady
-            if errorMessage == Self.silentApplicationMessage { errorMessage = nil }
+            if [Self.missingListMessage, Self.silentApplicationMessage, Self.failedVisitMessage].contains(errorMessage) {
+                errorMessage = nil
+            }
             updateNavigationPrewarming()
         case .disconnected:
             performanceTrace.record("band.connection.disconnected")

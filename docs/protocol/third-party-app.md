@@ -15,7 +15,7 @@ Package pinning routes the expected app. The full fingerprint is then enrolled o
 
 ## Debug log
 
-The iPhone app writes one line per sign-in, per type 20 packet and per lost link to its Debug log. It keeps the latest 200 lines. "Export debug log" lists them under `bandLog`, newest first and near the top, because two copies of earlier exports arrived cut off after 1 KiB. In the order in which they were written:
+The iPhone app writes one line per sign-in, per type 20 packet and per lost link to its Debug log. It keeps the latest 200 lines. "Export debug log" lists them under `bandLog`, newest first and near the top, because copies of the exported file have arrived with only the first 1,025 bytes. The last one had been downloaded from Zalo Web, so send a `.zip` of the file. In the order in which they were written:
 
 ```text
 signIn identity=iOS result=ok confirm=true
@@ -29,7 +29,7 @@ refused 20/6 reason=unexpectedPackage requestPhoneStatus package=com.example.oth
 link result=lost
 ```
 
-A `signIn` line ends with what the Band answered to 1/27, if anything: `confirm=true`, `confirm=false` or `errorCode=N`. The app goes on in all three cases, as it always has. `deviceProof result=failed` gives the reason when the Band accepted the sign-in but its details could not be read. `visit` belongs to [ADR 0025](../adr/0025-android-visit-before-launch.md), and its `answered` lists the packet types that the Band answered as Android. `launch result=noAnswer` or `notInstalled` tells why no 20/4 was sent. `rx 1/26` or `rx 1/27` on a working connection means that another app on the iPhone is signing in; its contents are never recorded. `link result=lost` means that a working connection ended without the owner disconnecting.
+A `signIn` line ends with what the Band answered to 1/27, if anything: `confirm=true`, `confirm=false` or `errorCode=N`. The app goes on in all three cases, as it always has. `deviceProof result=failed` gives the reason when the Band accepted the sign-in but its details could not be read. `visit` belongs to [ADR 0025](../adr/0025-android-visit-before-launch.md), and its `answered` lists the packet types that the Band answered as Android. A `launch` line tells why no 20/4 was sent: `noAnswer` (the Band gave no list within 5 s or refused it with a `status`), `notInstalled`, or `failed reason=disconnected` (the connection ended first). `rx 1/26` or `rx 1/27` means that another app on the iPhone is signing in; its contents are never recorded. Just before a `signIn` line, `rx 1/26` also means that the answer in that line may belong to the other app. `link result=lost` means that a working connection ended without the owner disconnecting.
 
 `apps` counts every entry of the list. An entry without a line of its own could not be read, so the app cannot open it.
 

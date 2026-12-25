@@ -35,14 +35,14 @@ number=$(($(wc -l <"$FAKE/calls")))
 cat "$FAKE/failure$number"
 exit 74
 FAKE
-# Refuses one fetch for every line of the file "refusals".
+# Refuses one fetch for every line of the file "refusals", with that line as the reason.
 cat >"$work/bin/git" <<FAKE
 #!/usr/bin/env bash
 if [[ " \$* " == *' fetch '* ]]; then
   echo fetch >>"\$FAKE/fetches"
   if [[ -s "\$FAKE/refusals" ]]; then
+    head -n 1 "\$FAKE/refusals" >&2
     sed -i.bak 1d "\$FAKE/refusals"
-    echo "fatal: unable to access 'https://github.com/example/': The requested URL returned error: 429" >&2
     exit 128
   fi
 fi
@@ -52,9 +52,11 @@ chmod +x "$work/bin/xcodebuild" "$work/bin/git"
 export PATH="$work/bin:$PATH" FAKE="$work" RESOLVE_PAUSES="0 0 0"
 unset RUNNER_TEMP
 
+refused_fetch="fatal: unable to access 'https://github.com/example/library.git/': The requested URL returned error: 429"
 refusal="xcodebuild: error: Could not resolve package dependencies:
-  failed downloading 'https://github.com/example/raw/main/Library.zip' which is required by binary target 'Library': badResponseStatusCode(429)
-  fatalError"
+  Failed to clone repository https://github.com/example/library.git:
+    Cloning into bare repository '/tmp/library'...
+    $refused_fetch"
 
 fail() { printf '%s\n--- output\n%s\n' "$1" "$output" >&2; exit 1; }
 # Runs a script with the given xcodebuild failures, one per call, and keeps "output" and "code".
@@ -77,9 +79,11 @@ run resolve-packages.sh
 grep '^::warning' <<<"$output" | grep -q 'SHA-256' || fail 'the wrong checksum must be named in the annotation'
 
 pin "$checksum"
-echo refusal >"$work/refusals"
+echo "$refused_fetch" >"$work/refusals"
+echo "fatal: unable to access 'https://github.com/example/library.git/': Recv failure: Connection reset by peer" \
+  >>"$work/refusals"
 run resolve-packages.sh
-[[ "$code" == 0 && $(count fetches) == 2 && $(count calls) == 1 ]] || fail 'a refused fetch must be tried again'
+[[ "$code" == 0 && $(count fetches) == 3 && $(count calls) == 1 ]] || fail 'a refused or broken fetch must be tried again'
 grep '^::warning' <<<"$output" | grep -q 'returned error: 429' || fail 'the refused fetch must be reported'
 [[ "$(cat "$package/VietMap.xcframework/Info.plist")" == 'library 1' ]] || fail 'the library must be in its package'
 
@@ -97,7 +101,7 @@ run resolve-packages.sh
 run resolve-packages.sh --fail "$refusal" --fail "$refusal"
 [[ "$code" == 0 && $(count calls) == 3 ]] || fail 'a refused download must be tried again'
 [[ $(annotations warning) == 2 && $(annotations error) == 0 ]] || fail 'each refusal must be reported on one line'
-grep '^::warning' <<<"$output" | grep -q 'badResponseStatusCode(429)' || fail 'the reason must be in the annotation'
+grep '^::warning' <<<"$output" | grep -q 'returned error: 429' || fail 'the reason must be in the annotation'
 
 run resolve-packages.sh --fail "$refusal" --fail "$refusal" --fail "$refusal" --fail "$refusal" --fail "$refusal"
 [[ "$code" == 74 && $(count calls) == 4 ]] || fail 'a lasting refusal must end the build'
@@ -106,6 +110,7 @@ run resolve-packages.sh --fail "$refusal" --fail "$refusal" --fail "$refusal" --
 run resolve-packages.sh --fail "xcodebuild: error: Could not resolve package dependencies:
   product 'Missing' required by package 'app' target 'App' not found"
 [[ "$code" == 74 && $(count calls) == 1 ]] || fail 'only refused downloads may be tried again'
+[[ $(annotations error) == 0 ]] || fail 'the guide tells the owner to wait when a package is reported as not downloaded'
 grep '^::warning' <<<"$output" | grep -q "product 'Missing'" || fail 'the lines below the summary belong to the reason'
 
 result="$work/tests.xcresult"

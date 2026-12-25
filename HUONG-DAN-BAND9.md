@@ -12,7 +12,7 @@ Hai phần phải đi cùng nhau: app iPhone 0.6.0 chỉ làm việc với RPK 0
 | App iPhone: bố cục 192×490, nhập AuthKey từ Mi Fitness | Kiểm thử tự động đạt trên GitHub Actions |
 | App iPhone: tìm kiếm địa điểm | Đã chạy trên iPhone thật |
 | Kết nối iPhone ↔ Band 9, xác thực, đọc pin và firmware | Đã chạy trên Band 9 thật (firmware 2.3.98) |
-| BlueBandMap mở và chạy trên vòng | **Chưa được trên firmware 2.3.98**: vòng thấy app nhưng không mở. Bản 0.6.0 (47) thêm nút **Kích hoạt app trên vòng** để thử cách sửa, chưa thử trên thiết bị thật |
+| BlueBandMap mở và chạy trên vòng | Log ngày 25/12/2026 (firmware 2.3.98, app iPhone bản 47, RPK thử v42) cho thấy vòng **đã mở được app** sau lệnh mở. Chưa xác nhận app đứng yên trên màn hình, và chưa thử lại RPK 0.7.0 đầy đủ |
 | Dẫn đường trên vòng | **Chưa thử được**, vì phải mở được app trước |
 | Vùng an toàn ở hai đầu bo tròn của màn hình | Ước lượng theo hình học từ Band 10, chưa đo trên Band 9 thật |
 
@@ -69,11 +69,13 @@ Vẫn có thể nhập tọa độ trực tiếp trong **Cấu hình → Điểm
 
 1. **Đóng hẳn Mi Fitness, AstroBox và G Navigation** (band chỉ nhận một phiên tại một thời điểm).
 2. Trong app iPhone: **Kết nối** → chọn Band 9. App iPhone tự ra lệnh mở BlueBandMap trên vòng. Lần đầu app sẽ ghi nhớ dấu vân tay RPK.
-3. Nếu vòng không mở BlueBandMap, bấm **Kích hoạt app trên vòng** ở mục RPK trust và để iPhone cạnh vòng khoảng 10–15 giây. App ngắt kết nối, xác thực một lần như máy Android, rồi tự nối lại như iPhone và mở BlueBandMap. Trong lúc đó vòng báo mất kết nối là bình thường.
+3. Nếu vòng không mở BlueBandMap: thoát app đang mở trên vòng (ví dụ G Navigation) để vòng về mặt đồng hồ, bấm **Kích hoạt app trên vòng** ở mục RPK trust và để iPhone cạnh vòng khoảng 10–15 giây. App ngắt kết nối, xác thực một lần như máy Android, rồi tự nối lại như iPhone và mở BlueBandMap. Trong lúc đó vòng báo mất kết nối là bình thường.
 4. Những lần sau thử **Mở app trên vòng** trước. Chỉ kích hoạt lại khi vòng không mở, ví dụ sau khi cài RPK mới.
 5. Bấm **Bắt đầu điều hướng** và kiểm tra bản đồ trên band. Nếu app trên vòng đã bị đóng, nút này mở lại nó trước.
 
 Nếu vẫn không mở được, xuất log ngay sau khi thử: **Export debug log** → **Log tóm tắt (.txt)**. Phần `bandLog` ghi từng lần xác thực, danh sách app vòng trả về, lệnh mở đã gửi, lý do nếu bị từ chối và lúc mất kết nối. Log không chứa AuthKey, nhưng có tên các app cài thêm trên vòng.
+
+Khi gửi log, hãy nén trước: trong ứng dụng **Tệp**, nhấn giữ file → **Nén**, rồi gửi file `.zip`. File `.txt` tải về từ Zalo Web từng chỉ còn 1.025 byte đầu, mất phần quan trọng.
 
 Đừng tắt app iPhone trước khi lưu log, vì log mất khi app đóng. Nếu không lưu được file, mở **Debug log vòng** ngay bên dưới nút đó và chụp màn hình. Trong log có dòng `rx 1/26` nghĩa là một app khác, thường là Mi Fitness, đang chen vào kết nối: đóng hẳn app đó rồi thử lại.
 
@@ -92,7 +94,7 @@ Ghi lại để chỉnh tiếp:
 
 ## Thay đổi so với bản gốc
 
-- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (40), iOS 0.6.0 (47).
+- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (40), iOS 0.6.0 (48).
 - **Tìm kiếm địa điểm**: `packages/BlueBandKit/Sources/BlueBandMapCore/VietmapPlaceSearch.swift` (Vietmap Autocomplete v4 và Place v4), `apps/ios/App/PlaceSearchView.swift`, cùng phần nối trong `AppModel.swift` và `ContentView.swift`.
 - **Nhập AuthKey từ Mi Fitness**: `apps/ios/Adapters/MiFitness/MiFitnessKeyReader.swift` (phỏng theo Freeband, MIT; xem `THIRD_PARTY_NOTICES.md`), nút nhập trong `ConfigView.swift`.
 - Đổi nhãn “Band 10” thành “Band 9” trong app iPhone và màn hình chờ của RPK.

@@ -104,8 +104,8 @@ public actor BandSession {
 
     /// Asks what Navil asks right after its Android sign-in (ADR 0025), and returns when the link
     /// ends. Firmware 2.3.98 is reported not to answer 20/0 here, so nothing waits for one,
-    /// and a question that cannot be sent does not end the visit. Returns the answered questions:
-    /// they are encrypted with this session's keys, so they prove that the Band took the identity.
+    /// and a question that cannot be sent does not end the visit. Returns the questions that the
+    /// Band answered without an error status, which it does only for a phone that it signed in.
     private static func watchVisit(
         transport: any BandTransportProtocol,
         keys: SessionKeys,
@@ -124,7 +124,7 @@ public actor BandSession {
                 log.received(command)
                 let name = "\(command.type)/\(command.subtype)"
                 if questions.contains(where: { $0.type == command.type && $0.subtype == command.subtype }),
-                   !answered.contains(name) { answered.append(name) }
+                   (command.status ?? 0) == 0, !answered.contains(name) { answered.append(name) }
             }
         } catch {}
         return answered
@@ -160,7 +160,8 @@ public actor BandSession {
                 do {
                     currentState = .authenticating
                     let result = try await authenticator.authenticate(
-                        authKey: authKey, transport: candidateTransport, platform: platform
+                        authKey: authKey, transport: candidateTransport, platform: platform,
+                        onOtherSignIn: { [log] in log.received($0) }
                     )
                     transport = candidateTransport
                     keys = result.keys
@@ -255,7 +256,7 @@ public actor BandSession {
     /// on the same connection reuse the verified identity (from 20/0 or 20/6) and send 20/4
     /// directly so re-opening a closed app needs no extra round trip.
     public func launchApplication(timeout: Duration = .seconds(5)) async throws -> BandApplicationLaunchResult {
-        guard let transport, let keys, interconnect != nil else { throw BandSessionError.notConnected }
+        guard let transport, let keys, let session = interconnect else { throw BandSessionError.notConnected }
         if let identity = installedAppIdentity {
             try await sendEncrypted(ThirdPartyAppCodec.launch(identity: identity), transport: transport, keys: keys)
             return .launched
@@ -279,6 +280,11 @@ public actor BandSession {
             received = entries
             break
         }
+        // The wait ends with the connection as well, and that is no silence of the Band.
+        guard interconnect === session, !Task.isCancelled else {
+            log.write("launch", "result=failed reason=disconnected")
+            throw BandSessionError.disconnected
+        }
         guard let received else {
             log.write("launch", "result=noAnswer")
             return .noAnswer
@@ -287,11 +293,8 @@ public actor BandSession {
             log.write("launch", "result=notInstalled")
             return .notInstalled
         }
-        guard let activeTransport = self.transport, let activeKeys = self.keys, interconnect != nil else {
-            throw BandSessionError.notConnected
-        }
         installedAppIdentity = app.identity
-        try await sendEncrypted(ThirdPartyAppCodec.launch(identity: app.identity), transport: activeTransport, keys: activeKeys)
+        try await sendEncrypted(ThirdPartyAppCodec.launch(identity: app.identity), transport: transport, keys: keys)
         return .launched
     }
 
@@ -302,8 +305,11 @@ public actor BandSession {
         log: BandLog
     ) async {
         if command.subtype == 0 {
-            do { await owner?.receivedAppList(try ThirdPartyAppCodec.decodeAppList(command)) }
-            catch { log.refused(command, error: error) }
+            do {
+                let apps = try ThirdPartyAppCodec.decodeAppList(command)
+                // An error status without an app is a refusal, not a Band without apps.
+                await owner?.receivedAppList(apps.isEmpty && (command.status ?? 0) != 0 ? nil : apps)
+            } catch { log.refused(command, error: error) }
             return
         }
         // Only 20/6 and 20/9 need an answer; the "rx" log line is all other subtypes get.
@@ -321,8 +327,9 @@ public actor BandSession {
         }
     }
 
-    private func receivedAppList(_ entries: [ThirdPartyAppListEntry]) {
-        appListContinuation?.yield(entries)
+    private func receivedAppList(_ entries: [ThirdPartyAppListEntry]?) {
+        if let entries { appListContinuation?.yield(entries) }
+        appListContinuation?.finish()
         appListContinuation = nil
     }
 

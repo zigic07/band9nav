@@ -51,6 +51,7 @@ public enum BandSessionError: Swift.Error, Equatable {
     case disconnected
     case rejected(status: UInt32)
     case timeout
-    /// No Bluetooth link came up within the limit.
+    /// No Bluetooth link was ready within the limit: the Band is out of range, or its services did
+    /// not answer.
     case unreachable
 }

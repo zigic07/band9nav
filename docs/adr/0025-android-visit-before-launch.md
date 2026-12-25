@@ -1,6 +1,6 @@
 # 0025 One Android sign-in to activate the Band app (Band 9 fork)
 
-Status: implemented, hardware acceptance pending. The cause it addresses is not proven on our Band.
+Status: implemented, hardware acceptance pending. One log shows the Band opening the app (see "First hardware log"); that the identity was the cause is not proven on our Band.
 
 ## Context
 
@@ -22,7 +22,7 @@ Add the button "Kích hoạt app trên vòng". It runs only when the owner taps 
 3. Connect as usual with `device_type = 1` and read the device proof. Try this twice, so that an Android sign-in is not the last one the Band saw.
 4. Wait 1 s, open BlueBandMap as in ADR 0024 and wait up to 8 s for its 20/6.
 
-Every connection attempt in this sequence is limited to 20 s, because CoreBluetooth waits for an absent Band without end. If the Android sign-in fails, the app still returns as an iPhone and opens BlueBandMap, then reports that the activation did not take place. "Ngắt kết nối" cancels the sequence and leaves the Band disconnected; the next connection signs in as iOS.
+Every connection attempt in this sequence is limited to 20 s, because CoreBluetooth waits for an absent Band without end. If the Android sign-in fails, the app still returns as an iPhone and opens BlueBandMap, then reports that the activation did not take place, unless BlueBandMap answers. "Ngắt kết nối" cancels the sequence and leaves the Band disconnected; the next connection signs in as iOS.
 
 It is not automatic, because its effect on the pairing with Mi Fitness is unknown.
 
@@ -43,7 +43,7 @@ Export the Debug log after each case. Its "bandLog" lines show the sign-ins and 
 
 1. Connect normally, without activating. The session works as with iOS 0.6.0 (46), and no line of the log says `identity=android`.
 2. Tap "Mở app trên vòng" before the first activation. Note what the Band shows; this is the comparison for case 3.
-3. Tap "Kích hoạt app trên vòng". The log shows a `visit` line, then `signIn identity=iOS result=ok`, then `tx 20/4` with `uri=/pages/index`. BlueBandMap opens and stays open, `rx 20/6` names its package, and the phone shows "Đã xác thực".
+3. Leave any open app on the Band, so that it shows the watch face. Tap "Kích hoạt app trên vòng". The log shows a `visit` line, then `signIn identity=iOS result=ok`, then `tx 20/4` with `uri=/pages/index`. BlueBandMap opens and stays open, `rx 20/6` names its package, and the phone shows "Đã xác thực".
 4. Close the app on the Band, disconnect, connect again and tap "Mở app trên vòng" without activating. The app opens.
 5. Restart the Band and repeat case 4.
 6. Tap "Ngắt kết nối" while the activation runs. The phone stays disconnected, and the next connection signs in as iOS.
@@ -53,15 +53,21 @@ Export the Debug log after each case. Its "bandLog" lines show the sign-ins and 
 
 If case 3 fails, read the log in this order:
 
-1. No `tx 20/4` after the `visit` line: BlueBandMap was not opened again. `launch result=notInstalled`, `launch result=noAnswer` or the failed `signIn` line gives the reason.
+1. No `tx 20/4` after the `visit` line: BlueBandMap was not opened again. The `launch` line or the failed `signIn` line gives the reason. With `launch result=noAnswer`, an `rx 20/0 appList status=N` next to it means that the Band refused to list its apps.
 2. `rx 1/26` or `rx 1/27`: another app on the iPhone, such as Mi Fitness, signed in over this session. Close it completely and repeat the case.
-3. `rx 20/6` with another package: the Band opened that app instead.
+3. `rx 20/6` with another package after the `tx 20/4` that follows the `visit` line: the Band opened that app instead. Only before that `tx 20/4`: that app was already open on the Band, so the log does not tell what the launch did. Close it on the Band and repeat the case.
 
 Then the Android lines tell what the case proves:
 
-- `confirm=true`, or `answered=` with at least one packet type in the `visit` line: the Band accepted the Android sign-in, so the identity is probably not the cause.
+- Unless the log says `confirm=false` or `errorCode`: `confirm=true`, or `answered=` with at least one packet type in the `visit` line, means that the Band accepted the Android sign-in, so the identity is probably not the cause.
 - `result=ok` without `confirm` and with `answered=none`, `linkLost` while the Band was near, or `unanswered`: the Band received the identity but did not say whether it accepts it. This is weak evidence only. Compare it with the `identity=iOS` line of the same log.
-- `confirm=false`, `errorCode`, or `result=failed` with another reason: the Band did not take the Android identity, so the case proves nothing about it. `unreachable` means that there was no Bluetooth link within 20 s; `timeout` means that the Band did not answer before the identity was sent, for example because another app held its session.
+- `confirm=false`, `errorCode`, or `result=failed` with another reason: the Band did not take the Android identity, so the case proves nothing about it. `unreachable` means that no Bluetooth link was ready within 20 s, because the Band was out of range or its services did not answer; `timeout` means that the Band did not answer before the identity was sent, for example because another app held its session.
+
+## First hardware log
+
+2026-12-25, firmware 2.3.98, iOS 0.6.0 (47) and the interconnect probe of `band-checks.yml` (versionCode 42) in place of the full RPK. After `signIn identity=iOS result=ok confirm=true` the Band listed the app, the phone sent `tx 20/4` with `uri=/pages/index`, and 0.8 s later `rx 20/6` named BlueBandMap. The app sends that packet when it starts, and no earlier build ever received one from it, so the launch opened the app.
+
+The exported file was cut after 1,025 bytes, before the lines that would show a visit or an earlier launch. It therefore does not tell whether the visit, the changed field 2 or the RPK made the difference, and it cannot tell whether the app stayed open. No acceptance case is closed by it.
 
 ## Unknowns
 

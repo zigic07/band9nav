@@ -1,5 +1,17 @@
 # Changelog
 
+## Band 9 fork: iOS 0.6.0 (48) - 2026-12-25
+
+Corrects messages and log lines that named the wrong reason. Connections, sign-ins and launches send the same bytes as build 47.
+
+- Say that the link was lost when the Band hangs up before BlueBandMap has answered, instead of "chưa trả lời", "chưa sẵn sàng" or "không gửi được lệnh mở", and stop waiting for the app at once. Show nothing when the owner disconnected.
+- Remove the message about a missing app list or a failed activation when BlueBandMap answers after all.
+- Do not report BlueBandMap as not installed when the Band refuses to list its apps.
+- Log `launch result=failed reason=disconnected` when the connection ends before the app list arrives, another app's sign-in while ours waits for its answer, and in `answered=` only the questions that the Band did not refuse.
+- Try a library download again also when the connection breaks, and report a library as not downloaded only after a refused or broken download.
+- Correct how to read the log after a failed activation, and add the first hardware log (ADR 0025).
+- Bump only iOS to `0.6.0 (48)`. RPK remains `0.7.0 (40)`.
+
 ## Band 9 fork: iOS 0.6.0 (47) - 2026-12-25
 
 BlueBandMap does not open on a Band 9 with firmware 2.3.98 although the Band lists it. This build tests the most likely cause and records what the Band answers. Not yet tried on hardware.
@@ -12,7 +24,7 @@ BlueBandMap does not open on a Band 9 with firmware 2.3.98 although the Band lis
 - Keep a message from the Band when the link ends before it can be acknowledged, so that an answer followed by a hang-up is not lost.
 - Answer BlueBandMap when it is already open at connect time. Its request can arrive while the battery and firmware are still being read, and was dropped until now.
 - Save both log files through one dialog. The two dialogs that were chained on the same screen are not supported by SwiftUI.
-- Take Vietmap's library from its git repository, at the same revision and checksum as before. GitHub answers 429 (too many requests) for the address in Vietmap's own package, which stopped the macOS builds on 2026-12-25. Other refused downloads are tried again, and a failed build names its first errors in a public annotation.
+- Take Vietmap's library from its git repository, at the same revision and checksum as before. GitHub answers 429 (too many requests) for the address in Vietmap's own package, which stopped the macOS builds on 2026-12-25. Other refused downloads are tried again. A failed package download or simulator test run names its first errors in a public annotation.
 - Bump only iOS to `0.6.0 (47)`. RPK remains `0.7.0 (40)`.
 
 ## Band 9 fork: iOS 0.6.0 / RPK 0.7.0 - 2026-12-19
