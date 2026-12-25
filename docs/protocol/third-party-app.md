@@ -15,7 +15,7 @@ Package pinning routes the expected app. The full fingerprint is then enrolled o
 
 ## Debug log
 
-The iPhone app writes one line per sign-in, per type 20 packet and per lost link to its Debug log. It keeps the latest 200 lines and includes them in "Export debug log" under `bandLog`:
+The iPhone app writes one line per sign-in, per type 20 packet and per lost link to its Debug log. It keeps the latest 200 lines. "Export debug log" lists them under `bandLog`, newest first and near the top, because two copies of earlier exports arrived cut off after 1 KiB. In the order in which they were written:
 
 ```text
 signIn identity=iOS result=ok confirm=true

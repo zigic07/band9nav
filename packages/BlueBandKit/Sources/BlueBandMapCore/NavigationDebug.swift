@@ -32,12 +32,8 @@ public enum NavigationDebugFormatter {
             "BlueBandMap navigation debug",
             "build=\(oneLine(build))",
             "state=\(oneLine(state))",
-            "start=\(coordinateSummary(start))",
-            "destination=\(coordinateSummary(destination))",
-            "routeDistanceM=\(routeDistanceMeters.map { String(Int($0.rounded())) } ?? "—")",
-            "alternativePaths=\(alternativePathCount.map(String.init) ?? "—")",
-            "instructionCount=\(instructions.count)",
         ]
+        // Two copies of earlier exports arrived cut off after 1 KiB, so what explains a failure comes first.
         if let entry = entries.last(where: { $0.stage.hasSuffix(".failed") }) {
             lines.append(
                 "lastFailure=[\(max(0, entry.elapsedMilliseconds))ms] #\(max(0, entry.sequence)) " +
@@ -50,11 +46,18 @@ public enum NavigationDebugFormatter {
                 "\(oneLine(entry.stage)) \(oneLine(entry.detail))"
             )
         }
+        lines.append(bandLog.isEmpty ? "bandLog=none" : "bandLog (newest first):")
+        lines += bandLog.reversed().map(bandLine)
+        lines += [
+            "start=\(coordinateSummary(start))",
+            "destination=\(coordinateSummary(destination))",
+            "routeDistanceM=\(routeDistanceMeters.map { String(Int($0.rounded())) } ?? "—")",
+            "alternativePaths=\(alternativePathCount.map(String.init) ?? "—")",
+            "instructionCount=\(instructions.count)",
+        ]
         for key in runtime.keys.sorted() {
             lines.append("\(oneLine(key))=\(oneLine(runtime[key] ?? ""))")
         }
-        lines.append(bandLog.isEmpty ? "bandLog=none" : "bandLog:")
-        lines += bandLog.map(bandLine)
         if entries.isEmpty {
             lines.append("events=none")
         } else {

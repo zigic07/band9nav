@@ -67,13 +67,32 @@ final class NavigationDebugTests: XCTestCase {
         )
 
         XCTAssertTrue(output.contains(
-            "bandLog:\n[08:09:05.500] #7 tx 20/4 launchApp package=demo\n"
-                + "[08:09:05.500] #8 rx 20/4 launchApp status=2 forged=1\n"
+            "bandLog (newest first):\n[08:09:05.500] #8 rx 20/4 launchApp status=2 forged=1\n"
+                + "[08:09:05.500] #7 tx 20/4 launchApp package=demo\n"
         ), output)
         XCTAssertLessThan(
-            try XCTUnwrap(output.range(of: "bandLog:")?.lowerBound),
+            try XCTUnwrap(output.range(of: "bandLog")?.lowerBound),
             try XCTUnwrap(output.range(of: "events:")?.lowerBound)
         )
+    }
+
+    /// Two exported logs of earlier builds arrived cut off after 1 KiB, for an unknown reason.
+    func testExportKeepsTheNewestBandLinesInItsFirstKibibyte() {
+        let output = NavigationDebugFormatter.export(
+            state: "limitedMap", start: nil, destination: nil, routeDistanceMeters: nil,
+            alternativePathCount: nil, instructions: [], entries: [
+                NavigationDebugEntry(sequence: 1, elapsedMilliseconds: 12, stage: "map.refresh.failed", detail: "code=MAP"),
+            ],
+            runtime: ["location": String(repeating: "x", count: 900)],
+            bandLog: (1...40).map {
+                BandLogEntry(sequence: $0, date: Date(), stage: "rx 20/0", detail: "app package=com.example.app shaBytes=32")
+            }
+        )
+        let prefix = String(decoding: Data(output.utf8).prefix(1_024), as: UTF8.self)
+
+        for sequence in 31...40 { XCTAssertTrue(prefix.contains("#\(sequence) rx 20/0"), "#\(sequence)") }
+        XCTAssertTrue(prefix.contains("lastFailure=[12ms] #1 map.refresh.failed code=MAP"))
+        XCTAssertTrue(output.contains("#1 rx 20/0"))
     }
 
     func testExportSaysSoWhenTheBandLogIsEmpty() {
