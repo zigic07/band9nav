@@ -6,6 +6,10 @@ import BlueBandMapCore
 enum BlueBandProduct {
     static let displayName = "BlueBandMap"
     static let version = "0.6.0"
+    /// For example "0.6.0 (50)". Several builds share the first number.
+    static var versionAndBuild: String {
+        "\(version) (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"))"
+    }
     static let bundleIdentifier = "dev.lordierclaw.bluebandmap"
     static let rpkPackage = "dev.lordierclaw.bluebandmap.band"
 }

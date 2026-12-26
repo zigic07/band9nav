@@ -324,6 +324,41 @@ final class VietmapRouteTests: XCTestCase {
         }
     }
 
+    /// Right, 20 m, left. The course is still that of the first road when the rider is already between the turns.
+    func testTheSecondOfTwoCloseTurnsIsNotSkipped() {
+        let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 300), Self.meters(20, 300), Self.meters(20, 700)],
+            instructions: [], distanceMeters: 720)
+        var tracker = RouteProgressTracker()
+        let fixes = [(3.3, 278.1, 8.7, 359.0), (4.4, 285.6, 9, 4), (3.4, 292.2, 8, 2), (6.3, 296.3, 5.9, 2), (12.2, 296.3, 4.5, 70),
+            (18.5, 297.7, 6.3, 87), (22.5, 311.8, 5.4, 360)]
+        XCTAssertEqual(fixes.map { east, north, speed, course in
+            tracker.update(route: route, location: Self.meters(east, north), horizontalAccuracyMeters: 8,
+                metersPerSecond: speed, courseDegrees: course).matchedSegmentIndex
+        }, [0, 0, 0, 0, 1, 1, 2])
+    }
+
+    /// Rounded points and joined roads leave pieces of a metre or two that lead back.
+    func testAKinkInTheLineDoesNotHoldThePositionBack() {
+        let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 200), Self.meters(0, 198), Self.meters(0, 300), Self.meters(300, 300)],
+            instructions: [], distanceMeters: 604)
+        var tracker = RouteProgressTracker()
+        let segments = [180.0, 189, 198, 207, 216, 225].map { north in
+            tracker.update(route: route, location: Self.meters(0, north), horizontalAccuracyMeters: 8,
+                metersPerSecond: 9, courseDegrees: 0).matchedSegmentIndex
+        }
+        XCTAssertEqual(segments.suffix(2), [2, 2])
+    }
+
+    func testOneWrongCourseAtSpeedKeepsTheUTurn() {
+        let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 500), Self.meters(-12, 500), Self.meters(-12, 0)],
+            instructions: [], distanceMeters: 1_012)
+        var tracker = RouteProgressTracker()
+        for (north, course) in [(427.0, 0.0), (436, 0), (445, 0), (454, 0), (463, 180), (472, 0), (481, 0)] {
+            XCTAssertEqual(tracker.update(route: route, location: Self.meters(-6, north), horizontalAccuracyMeters: 8,
+                metersPerSecond: 9, courseDegrees: course).matchedSegmentIndex, 0, "\(north) m")
+        }
+    }
+
     func testARiderWhoStopsAfterAMissedTurnStillGetsANewRoute() {
         let route = RoutePlan(points: [Self.meters(0, 0), Self.meters(0, 500), Self.meters(300, 500)], instructions: [], distanceMeters: 800)
         var tracker = RouteProgressTracker()

@@ -843,7 +843,7 @@ final class AppModel: ObservableObject {
         corridorUnavailable = measurement.mapMode == .full
         if performanceEnabled || automatic {
             var metadata = measurement.metadata
-            metadata["build"] = .string("\(BlueBandProduct.version) (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"))")
+            metadata["build"] = .string(BlueBandProduct.versionAndBuild)
             metadata["firmware"] = .string(snapshot.firmware ?? "unknown")
             metadata["transferWindow"] = .number(4)
             metadata["inAppReplay"] = .bool(automatic)
@@ -2352,7 +2352,7 @@ final class AppModel: ObservableObject {
             alternativePathCount: navigationAlternativePathCount,
             instructions: navigationInstructions,
             entries: navigationDebugEntries,
-            build: "\(BlueBandProduct.version) (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"))",
+            build: BlueBandProduct.versionAndBuild,
             runtime: [
                 "app": applicationState,
                 "bandTransfer": renderCoordinator.diagnostic,

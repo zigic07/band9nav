@@ -21,7 +21,7 @@ fi
 grep -Fq 'path: ../../packages/BlueBandKit' "$project"
 grep -Fq 'path: Packages/VietMap' "$project"
 grep -Fq 'postGenCommand: ../../tools/ios/resolve-packages.sh' "$project"
-grep -Fq 'CURRENT_PROJECT_VERSION: 49' "$project"
+grep -Fq 'CURRENT_PROJECT_VERSION: 50' "$project"
 grep -Fq 'MARKETING_VERSION: 0.6.0' "$project"
 grep -Fq 'static let version = "0.6.0"' apps/ios/App/BlueBandMapApp.swift
 grep -Fq 'transferWindow: Int = 1,' apps/ios/App/RouteCardRenderCoordinator.swift

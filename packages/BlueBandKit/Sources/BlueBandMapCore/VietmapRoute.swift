@@ -286,7 +286,9 @@ public struct RouteProgressTracker: Sendable {
     static let costPerMeterAhead = 0.1
     static let costAcrossTheRide = 15.0
     static let standingMetersPerSecond = 1.0
+    static let ridingMetersPerSecond = 3.0
     static let driftMeters = 25.0
+    static let shortPartMeters = 10.0
 
     private var lastPointIndex = 0
     private var lastMatchedSegmentIndex = 0
@@ -343,11 +345,15 @@ public struct RouteProgressTracker: Sendable {
         }
         lastMatchedFix = location
         // GPS knows the direction of a rider who moves, and one who then waits still faces it. It tells the
-        // road before a corner from the one after it, and the two sides of a divided road. The mean keeps one
-        // wrong direction in a jam from turning the match around.
+        // road before a corner from the one after it, and the two sides of a divided road. In a jam the mean
+        // keeps one wrong direction from turning the match around. It lags, too much for two turns in a row.
         if (Self.standingMetersPerSecond..<200).contains(metersPerSecond), (0...360).contains(courseDegrees) {
             let east = metersPerSecond * sin(courseDegrees * .pi / 180), north = metersPerSecond * cos(courseDegrees * .pi / 180)
-            velocity = velocity.map { (($0.east + east) / 2, ($0.north + north) / 2, location) } ?? (east, north, location)
+            if let known = velocity, metersPerSecond < Self.ridingMetersPerSecond {
+                velocity = ((known.east + east) / 2, (known.north + north) / 2, location)
+            } else {
+                velocity = (east, north, location)
+            }
         } else if let known = velocity, GuidancePresentationPolicy.meters(known.at, location) >= Self.driftMeters {
             velocity = nil
         }
@@ -388,7 +394,7 @@ public struct RouteProgressTracker: Sendable {
     private func nearest(_ location: GeoPoint, on route: RoutePlan, costPerMeterAhead: Double) -> (segment: Int, fraction: Double, distance: Double) {
         let start = min(lastMatchedSegmentIndex, route.points.count - 2)
         var best = (segment: start, fraction: 0.0, distance: Double.infinity), bestCost = Double.infinity
-        var ahead = 0.0, alongHere = 0.0
+        var ahead = 0.0, alongHere = 0.0, held = 0.0
         for index in start..<(route.points.count - 1) {
             let floor = index == start ? lastMatchedFraction : 0
             let match = Self.distanceToSegment(location, route.points[index], route.points[index + 1], from: floor)
@@ -399,7 +405,9 @@ public struct RouteProgressTracker: Sendable {
                 let along = size > 0 ? (match.east * velocity.east + match.north * velocity.north) / size : 0
                 if index == start { alongHere = along }
                 // Only holds the position back. A rider who leaves a yard also points along the road after the corner.
-                cost += Self.costAcrossTheRide * max(0, alongHere - along)
+                cost += Self.costAcrossTheRide * max(held, alongHere - along)
+                // The way to the parts behind leads over this one, unless it is only a kink in the line.
+                held = max(held, (alongHere - along) * min(1, match.length / Self.shortPartMeters))
             }
             if cost < bestCost { best = (index, match.fraction, match.distance); bestCost = cost }
             ahead += (1 - floor) * match.length

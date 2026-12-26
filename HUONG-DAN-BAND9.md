@@ -8,23 +8,23 @@ Hai phần phải đi cùng nhau: app iPhone 0.6.0 chỉ làm việc với RPK 0
 
 | Hạng mục | Trạng thái |
 |---|---|
-| RPK 0.7.0, bố cục 192×490 | Bản cài lên vòng là **v47**, dùng với app iPhone bản **49** |
+| RPK 0.7.0, bố cục 192×490 | Bản cài lên vòng là **v47**, dùng với app iPhone bản **50** |
 | App iPhone: bố cục 192×490, nhập AuthKey từ Mi Fitness | Kiểm thử tự động đạt trên GitHub Actions |
 | App iPhone: tìm kiếm địa điểm | Đã chạy trên iPhone thật |
 | Kết nối iPhone ↔ Band 9, xác thực, đọc pin và firmware | Đã chạy trên Band 9 thật (firmware 2.3.98) |
 | BlueBandMap mở và chạy trên vòng | Ngày 25/12/2026 (firmware 2.3.98, app iPhone bản 48, RPK v41): vòng **mở được app và app đứng yên** |
 | App trên vòng nhận ra iPhone, bản đồ hiện trên vòng | **Đã chạy trên vòng thật** ngày 25/12/2026 với RPK v46, nhưng vòng tự quay về mặt đồng hồ |
-| Màn hình luôn sáng, tốc độ, giới hạn, rung cảnh báo, tự mở lại app | Có từ RPK v47 và app iPhone bản 49, **chưa thử trên vòng thật** |
+| Màn hình luôn sáng, tốc độ, giới hạn, rung cảnh báo, tự mở lại app | Có từ RPK v47 và app iPhone bản 50, **chưa thử trên vòng thật** |
 | Vùng an toàn ở hai đầu bo tròn của màn hình | Ước lượng theo hình học từ Band 10, chưa đo trên Band 9 thật |
 
 ## Bước 1: cài RPK lên Band 9 (làm trước, không cần dựng app)
 
 1. Band 9 đã ghép trong Mi Fitness trên iPhone.
 2. Cài **AstroBox** từ App Store.
-3. Tải RPK: vào tab **Actions** của repo → **Band package checks** → lần chạy mới nhất **có dấu xanh** → artifact `band9-rpk-v47` (cần đăng nhập GitHub), giải nén được hai file. Dùng `bluebandmap-band9-v47.rpk`. File `bluebandmap-band9-v48-du-phong.rpk` là bản dự phòng, không giữ sáng và không rung, chỉ dùng khi vòng không mở được v47. Chép file sang iPhone bằng iCloud Drive, AirDrop hoặc cáp, lưu vào ứng dụng Tệp.
+3. Tải RPK: vào tab **Actions** của repo → **Band package checks** → lần chạy mới nhất **có dấu xanh** → artifact `band9-rpk-v47` (cần đăng nhập GitHub), giải nén được hai file `.rpk`. Dùng `bluebandmap-band9-v47.rpk`. File `bluebandmap-band9-v48-du-phong.rpk` là bản dự phòng, không giữ sáng và không rung, chỉ dùng khi vòng không mở được v47. Chép file sang iPhone bằng iCloud Drive, AirDrop hoặc cáp, lưu vào ứng dụng Tệp.
 4. Band chỉ nhận một phiên tại một thời điểm: nếu app iPhone BlueBandMap đang nối với vòng, bấm **Ngắt kết nối** trước, rồi đóng hẳn BlueBandMap và Mi Fitness. Trong AstroBox: thêm thiết bị (đăng nhập tài khoản Xiaomi để lấy thiết bị và AuthKey) và kết nối band. Nếu trên vòng đã có BlueBandMap thì **gỡ bản cũ trước**, vì mỗi lần dựng RPK được ký bằng một chứng chỉ mới. Sau đó chọn cài file `.rpk`.
 5. AstroBox báo **Installed successfully** là xong. Nếu trước đó đã cài bản khác, mở app iPhone và bấm **Reset trusted fingerprint** một lần trước khi kết nối. Trên Band 9 ghép với iPhone, biểu tượng app cài thêm bị ẩn khỏi danh sách ứng dụng, nên đừng tìm nó trên vòng. App iPhone sẽ tự mở BlueBandMap trên vòng khi kết nối (bước 6).
-6. Nếu vòng không mở được v47: cài đè bản dự phòng v48 lên, không cần gỡ và không cần **Reset trusted fingerprint**. Vẫn không được thì gỡ ra, cài lại v46 rồi bấm **Reset trusted fingerprint** một lần. App iPhone bản 49 vẫn chạy với v46 theo bố cục cũ.
+6. Nếu vòng không mở được v47, bấm **Kích hoạt app trên vòng** trước (bước 6, mục 3). Vẫn không mở thì cài đè bản dự phòng v48 lên, không cần gỡ và không cần **Reset trusted fingerprint**, rồi kết nối và kích hoạt lại một lần. Vẫn không được thì gỡ ra, cài lại v46 rồi bấm **Reset trusted fingerprint** một lần. App iPhone bản 50 vẫn chạy với v46 theo bố cục cũ.
 
 Nếu bước này thất bại thì dừng lại và báo lỗi hiển thị, vì các bước sau phụ thuộc vào nó.
 
@@ -47,6 +47,7 @@ Không đưa AuthKey, khóa Vietmap hay file `manifest.sqlite` lên repo. Các k
 1. Cài **Sideloadly** trên Windows (cần iTunes bản tải từ apple.com).
 2. Cắm iPhone, kéo file IPA vào Sideloadly, đăng nhập Apple ID, bấm Start.
 3. Trên iPhone: Cài đặt → Cài đặt chung → Quản lý VPN & Thiết bị → tin cậy Apple ID; bật Chế độ nhà phát triển trong Quyền riêng tư & Bảo mật.
+4. Mở BlueBandMap, kéo xuống cuối màn hình chính: mục **Build** phải ghi iOS `0.6.0 (50)`. Nếu chỉ ghi `0.6.0` thì đó là bản cũ.
 
 Apple ID miễn phí: app hết hạn sau 7 ngày, cài lại bằng Sideloadly là dùng tiếp (dữ liệu giữ nguyên).
 
@@ -105,7 +106,7 @@ Ghi lại để chỉnh tiếp:
 
 ## Bước 7: màn hình vòng, tốc độ và rung
 
-Từ RPK v47 và app iPhone bản 49, mở **Cấu hình** để chỉnh. Thay đổi có tác dụng ngay, kể cả khi đang dẫn đường.
+Từ RPK v47 và app iPhone bản 50, mở **Cấu hình** để chỉnh. Thay đổi có tác dụng ngay, kể cả khi đang dẫn đường.
 
 | Mục | Ý nghĩa | Mặc định |
 |---|---|---|
@@ -122,8 +123,8 @@ Từ RPK v47 và app iPhone bản 49, mở **Cấu hình** để chỉnh. Thay �
 Thử trước khi đi đường:
 
 1. Trong **Cấu hình**, bấm hai nút **Rung thử**. Không thấy rung thì xem vòng có đang bật Không làm phiền hoặc tắt rung không.
-2. Bắt đầu điều hướng rồi để yên 5 phút. Màn hình phải sáng suốt và ô tốc độ là 0.
-3. Đặt giới hạn 5 km/h, ngưỡng 0, rồi đi bộ. Ô tốc độ phải chuyển đỏ và vòng rung ba nhịp sau 3 giây. Nhớ đặt lại giới hạn sau khi thử.
+2. Ra chỗ thoáng ngoài trời, bắt đầu điều hướng rồi để yên 5 phút. Màn hình phải sáng suốt và ô tốc độ là 0. Trong nhà ô tốc độ có thể là `--`, hoặc vòng chỉ hiện “GPS YẾU, ĐANG CHỜ…”; khi đó chỉ xem màn hình có sáng suốt không.
+3. Đặt giới hạn 5 km/h, ngưỡng 0, rồi đi bộ nhanh cho tới khi ô tốc độ hiện từ 5 trở lên. Ô tốc độ phải chuyển đỏ và vòng rung ba nhịp sau 3 giây. Nhớ đặt lại giới hạn sau khi thử.
 
 Tắt chế độ tiết kiệm pin của vòng khi dẫn đường, vì chế độ này ngắt Bluetooth. Khi đang lái xe, đừng bấm iPhone hay vòng.
 
@@ -135,7 +136,7 @@ Tắt chế độ tiết kiệm pin của vòng khi dẫn đường, vì chế �
 
 ## Thay đổi so với bản gốc
 
-- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (mã nguồn 40, bản cài lên vòng 47), iOS 0.6.0 (49).
+- **Màn hình 192×490 (Band 9)** thay cho 212×520 (Band 10), ở cả RPK và app iPhone: kích thước khung hình, vị trí dấu định vị (96, 353), vùng an toàn `BandDisplaySafeMask.smartBand9Estimate`, lưới ô bản đồ 128 px (8 ô thay vì 10), phần đầu chỉ dẫn và dòng ghi nguồn bản đồ. Phiên bản: RPK 0.7.0 (mã nguồn 40, bản cài lên vòng 47), iOS 0.6.0 (50).
 - **Tìm kiếm địa điểm**: `packages/BlueBandKit/Sources/BlueBandMapCore/VietmapPlaceSearch.swift` (Vietmap Autocomplete v4 và Place v4), `apps/ios/App/PlaceSearchView.swift`, cùng phần nối trong `AppModel.swift` và `ContentView.swift`.
 - **Nhập AuthKey từ Mi Fitness**: `apps/ios/Adapters/MiFitness/MiFitnessKeyReader.swift` (phỏng theo Freeband, MIT; xem `THIRD_PARTY_NOTICES.md`), nút nhập trong `ConfigView.swift`.
 - Đổi nhãn “Band 10” thành “Band 9” trong app iPhone và màn hình chờ của RPK.

@@ -99,7 +99,7 @@ struct ContentView: View {
             }
             if let error = model.errorMessage { Section("Lỗi an toàn") { Text(error).foregroundStyle(.red) } }
             Section("Build") {
-                LabeledContent("iOS", value: BlueBandProduct.version)
+                LabeledContent("iOS", value: BlueBandProduct.versionAndBuild)
                 Text("Active background navigation • motorcycle • raster route-card")
                     .font(.caption).foregroundStyle(.secondary)
             }

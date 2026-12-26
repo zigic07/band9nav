@@ -1,6 +1,6 @@
 # Changelog
 
-## Band 9 fork: iOS 0.6.0 (49) and RPK 0.7.0 (47) - 2026-12-25
+## Band 9 fork: iOS 0.6.0 (50) and RPK 0.7.0 (47) - 2026-12-26
 
 RPK 46 recognised the phone and showed the map on a real Band 9, but the Band went back to its watch face. These two keep the screen lit and add the speed display and warnings that the owner asked for (ADR 0027). Not yet tried on hardware.
 
@@ -24,7 +24,8 @@ RPK 46 recognised the phone and showed the map on a real Band 9, but the Band we
 - "Cấu hình" has the new sections "Giao diện vòng", "Tốc độ" and "Rung", with buttons to try the vibrations.
 - Report every GPS fix instead of one per metre, so that the speed falls to 0 at a standstill.
 - Build two packages with the same key: 47, and 48 as a spare without lit screen and vibration.
-- Bump iOS to `0.6.0 (49)`. The source manifest stays at `0.7.0 (40)`, RPK 46 keeps its old layout with this build, and Xiaomi wire bytes are unchanged.
+- Show the build number of the iPhone app under "Build".
+- Bump iOS to `0.6.0 (50)`. Do not use the builds with number 49: they can miss a turn. The source manifest stays at `0.7.0 (40)`, RPK 46 keeps its old layout with this build, and Xiaomi wire bytes are unchanged.
 
 ## Band 9 fork: RPK 0.7.0 (46) - 2026-12-25
 

@@ -1,6 +1,6 @@
 # Band display v1
 
-Topics of the [application envelope](application-envelope-v1.md) for the display of the Band 9 fork, from iOS 0.6.0 (49) and RPK versionCode 47 on. The reasons are in [ADR 0027](../adr/0027-band-display-and-lit-screen.md). No Xiaomi wire byte changes.
+Topics of the [application envelope](application-envelope-v1.md) for the display of the Band 9 fork, from iOS 0.6.0 (50) and RPK versionCode 47 on. The reasons are in [ADR 0027](../adr/0027-band-display-and-lit-screen.md). No Xiaomi wire byte changes.
 
 Every part is optional. A page up to version 46 acknowledges the messages and ignores what is new in them. The iPhone sends the new parts only to a page that announced `hud: 1`, and never in automatic tests.
 

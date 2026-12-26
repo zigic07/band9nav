@@ -1,6 +1,6 @@
 # 0027 The Band stays lit and shows speed, limit and warnings (Band 9 fork)
 
-Status: implemented in iOS 0.6.0 (49) and RPK versionCode 47, hardware acceptance pending.
+Status: implemented in iOS 0.6.0 (50) and RPK versionCode 47, hardware acceptance pending.
 
 ## Context
 
@@ -39,11 +39,15 @@ The answer to 20/6 needs the trusted fingerprint, and the Keychain item cannot b
 
 Turns can only be announced in time if the iPhone knows where on the route the rider is. Where a route uses a road twice, such as before and after a U-turn, both directions are equally near. The position therefore never goes back and prefers the part just ahead: 10 m further along the route count like 1 m further away from it. After three fixes more than 40 m from the route it also accepts any later part, before the iPhone asks for a new route.
 
-Near a corner the road before it and the one after it are equally near too, and a rider who waits there is often some metres beside the line of the route. The direction of the ride tells them apart: a later part of the route that turns away from it by a right angle counts 15 m further away, one that leads back 30 m. Only the difference to the part the rider is on counts, so the direction holds the position back but never moves it forward. A rider who leaves a yard also points along the road after the corner. The direction is the mean of the last fixes from 1 m/s on, stays while the rider waits, and is forgotten after 25 m without a new one.
+Near a corner the road before it and the one after it are equally near too, and a rider who waits there is often some metres beside the line of the route. The direction of the ride tells them apart: a later part of the route that turns away from it by a right angle counts 15 m further away, one that leads back 30 m. Only the difference to the part the rider is on counts, so the direction holds the position back but never moves it forward. A rider who leaves a yard also points along the road after the corner. The way to a later part leads over the ones between, so what holds the position back at one part also counts for those behind it. A part shorter than 10 m counts there only in proportion, because it may be a kink in the line.
+
+The direction comes from fixes of 1 m/s and more. Below 3 m/s it is the mean of the last ones, so that one wrong course in a jam does no harm. It stays while the rider waits, and is forgotten after 25 m without a new one.
 
 Below 1 m/s the position stays until the GPS has moved 25 m from the last fix that was used. Otherwise its noise could move the position past a corner and show the turn after it. A rider who stands at the start of a route is at its beginning, also when the yard lies nearer to another part of it.
 
 These numbers come from a simulation, not from the road. With 5 m of GPS noise, a rider who waited 15 m before a corner and 8 m beside the line lost the turn in half of the runs without the direction, and in 2 to 3 of 100 with it. A rider who left a yard 20 m beside the road, 15 m before a turn, lost it in up to 7 of 100. With 8 m of noise, up to 9 of 100 rides showed a turn for more than 25 m after it.
+
+Two turns close together remain difficult. If the course lagged 1 s behind the position, the second turn was never shown in up to 2 of 100 rides when it came 20 m after the first, and in up to 14 of 100 at 15 m. With a lag of 2 s it was 8 and 31. A rider who makes a U-turn 100 m or more before the one of the route still sees the old one for up to 45 m.
 
 A new route is asked for only 20 m from where the last one began. Otherwise a rider beside the road, for example in a car park, would get one after the other at a standstill.
 
@@ -67,24 +71,24 @@ Stopping while a map was on its way left the link reserved for the cancelled tra
 
 `system.brightness` and `system.vibrator` are new in the manifest. [Xiaomi lists `vibrate` for the Band 9](https://iot.mi.com/vela/quickapp/en/features/system/vibrator.html). Its page about [`setKeepScreenOn`](https://iot.mi.com/vela/quickapp/en/features/system/brightness.html) names no devices, but other apps for the Band 9 use it, Navil and [wrist-navigation](https://github.com/Azure-Sora/wrist-navigation) among them. No package of this project has used either on a Band. The workflow therefore builds two packages with the same key: version 47, and version 48 as a spare without the two functions. The spare can be installed over the main one without a new fingerprint.
 
-Version 46 stays usable with iOS 0.6.0 (49) in its old layout.
+Version 46 stays usable with iOS 0.6.0 (50) in its old layout.
 
 ## Hardware acceptance cases
 
-Use iOS 0.6.0 (49) and RPK 47. Note the battery of the Band before and after.
+Use iOS 0.6.0 (50) and RPK 47. Note the battery of the Band before and after.
 
 1. Connect. The Band opens BlueBandMap and shows "CHỜ LỆNH TỪ IPHONE…" within about 3 s.
 2. Tap both "Rung thử" buttons under "Cấu hình". The Band vibrates twice, then three times.
-3. Start navigation and leave the Band alone for 5 minutes. The screen stays lit, the clock goes on and the speed is 0.
+3. Start navigation outdoors and leave the Band alone for 5 minutes. The screen stays lit, the clock goes on and the speed is 0. Indoors the speed may be "--", or the Band only says that GPS is weak.
 4. Set the limit to 5 km/h and the tolerance to 0, and walk. The speed turns red, and after 3 s the Band vibrates three times, once. Below 3 km/h it turns blue.
-5. Walk or ride towards a turn. The Band vibrates twice at the chosen distance, once per turn.
+5. Walk or ride towards a turn. The Band vibrates twice at the chosen distance, once per turn. Note also whether it announces both of two turns within 25 m.
 6. Leave the app on the Band. It opens again within about 15 s, with guidance at once and the map later. Leave it again within a minute: it stays closed.
 7. Lock the iPhone and repeat case 6 after more than a minute.
 8. Tap stop on the iPhone. The Band shows "ĐÃ DỪNG DẪN ĐƯỜNG" and turns its screen off by itself.
 9. Stop while a map is on its way and start again. The new navigation gets its map.
 10. During navigation, change to the light map, to the text view and back. The Band follows within a few seconds.
 11. Ride for 30 minutes with a lit screen and note the battery.
-12. Only if the Band does not open version 47: install the spare over it, without resetting the fingerprint. It opens, without lit screen and vibration.
+12. Only if the Band does not open version 47, also after "Kích hoạt app trên vòng" ([ADR 0025](0025-android-visit-before-launch.md)): install the spare over it, without resetting the fingerprint. It opens, without lit screen and vibration.
 
 Never read the iPhone or tap anything while riding.
 
@@ -94,5 +98,6 @@ Never read the iPhone or tap anything while riding.
 - Whether the Band ends the page when it is left, and whether the page can still say so.
 - How different `long` and `short` vibrations feel.
 - How much battery a lit screen costs.
+- How far the course of the iPhone lags behind its position in a turn.
 - Whether 20/4 brings an app to the front that the Band kept running.
 - After a change from the text view to the map, the last picture may show for a few seconds until the new one arrives.
