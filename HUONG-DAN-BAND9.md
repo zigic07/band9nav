@@ -33,12 +33,12 @@ Nếu bước này thất bại thì dừng lại và báo lỗi hiển thị, v
 1. Tạo một repo **công khai** trên GitHub (repo công khai được dùng máy macOS miễn phí) và đẩy thư mục `band9nav` lên nhánh `main`.
 2. Vào tab **Actions**, bật workflow nếu được hỏi. Khi đẩy mã, các workflow liên quan tự chạy:
    - **Band 9 IPA**: chỉ dựng file cài, xong trong vài phút. Có thể bấm **Run workflow** để chạy lại.
-   - **iOS checks**: biên dịch và chạy toàn bộ kiểm thử trên máy mô phỏng iPhone.
+   - **iOS checks**: chạy toàn bộ kiểm thử trên máy mô phỏng iPhone, sau đó cũng dựng file cài bằng cùng lệnh với **Band 9 IPA**.
    - **Band package checks**: kiểm thử app trên vòng và dựng RPK cho Band 9.
    - **Repository checks**: kiểm thử gói Swift, RPK và các kiểm tra khác trên Linux.
-3. Khi **Band 9 IPA** chạy xong, tải artifact `band9nav-ipa`, giải nén được `Band9Nav-unsigned.ipa`.
+3. Khi **Band 9 IPA** chạy xong, tải artifact `band9nav-ipa`, giải nén được `Band9Nav-unsigned.ipa`. Nếu **Band 9 IPA** đỏ mà **iOS checks** của cùng commit xanh, tải artifact `blueband-map-ios-…` ở **iOS checks**, giải nén được `BlueBandMap-unsigned.ipa`. Hai file dùng như nhau.
 
-Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. **Band 9 IPA** đỏ nghĩa là chưa có file IPA, **Band package checks** đỏ nghĩa là chưa có file RPK; các workflow còn lại đỏ thì vẫn có file cài nhưng cần xem kiểm thử nào sai. Nếu chú thích ghi `Swift packages: Not downloaded` thì GitHub đang tạm từ chối tải thư viện, không phải lỗi mã nguồn: đợi một lúc rồi bấm **Re-run failed jobs**.
+Nếu một workflow báo đỏ, hãy chép phần log lỗi (dòng có chữ `error:`) để sửa. Chỉ khi **Band 9 IPA** và **iOS checks** cùng đỏ thì mới chưa có file IPA; **Band package checks** đỏ nghĩa là chưa có file RPK. Các trường hợp đỏ khác vẫn có file cài nhưng cần xem kiểm thử nào sai. Nếu chú thích ghi `The job was not acquired by Runner` thì GitHub đang thiếu máy macOS, còn `Swift packages: Not downloaded` là GitHub tạm từ chối tải thư viện. Cả hai đều không phải lỗi mã nguồn: đợi một lúc rồi bấm **Re-run failed jobs**.
 
 Không đưa AuthKey, khóa Vietmap hay file `manifest.sqlite` lên repo. Các khóa chỉ nhập trong app.
 
