@@ -26,6 +26,15 @@ final class BandHUDTests: XCTestCase {
         XCTAssertNil(update.jsonBody()["hud"], "a Band app without the new layout must get the message it knows")
     }
 
+    func testTheRedRingAndTheDisplayWithoutARouteUseTheNamesOfTheBandPage() {
+        let hud = BandHUD(view: .map, keepsScreenOn: true, signSize: 80, speed: .kilometersPerHour(34), limit: 50, isRoadSign: true, isFree: true)
+
+        XCTAssertEqual(hud.jsonBody(), ["view": .string("map"), "screen": .string("on"), "size": .number(80), "speed": .number(34),
+            "limit": .number(50), "road": .bool(true), "free": .bool(true)])
+        XCTAssertNil(BandHUD(view: .map, keepsScreenOn: true, signSize: 80, speed: .hidden, isRoadSign: true).jsonBody()["road"],
+            "a ring belongs to a number")
+    }
+
     func testAnUnknownSpeedIsToldApartFromNoSpeed() {
         XCTAssertEqual(BandHUD(view: .map, keepsScreenOn: true, signSize: 80, speed: .unknown).jsonBody()["speed"], .number(-1))
         XCTAssertNil(BandHUD(view: .map, keepsScreenOn: true, signSize: 80, speed: .hidden).jsonBody()["speed"])

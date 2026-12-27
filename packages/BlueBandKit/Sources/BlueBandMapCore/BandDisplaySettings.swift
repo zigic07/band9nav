@@ -1,7 +1,7 @@
 import BlueBandCore
 import Foundation
 
-/// What the owner chose for the Band under "Cấu hình". Unknown or missing values keep their
+/// What the owner chose for the Band under "Giao diện vòng". Unknown or missing values keep their
 /// defaults, so settings survive an update in either direction.
 public struct BandDisplaySettings: Codable, Equatable, Sendable {
     public enum MapTheme: String, Codable, CaseIterable, Sendable {
@@ -26,9 +26,14 @@ public struct BandDisplaySettings: Codable, Equatable, Sendable {
     public static let speedTolerances = 0...20
     public static let speedCorrections = -10...10
     public static let turnDistances = 50...500
+    /// Settings from before the design with the map (1) get the light map once; a later choice stays.
+    private static let currentRevision = 2
+    private var revision = BandDisplaySettings.currentRevision
 
     // Speed
     public var showsLimit = true
+    /// A red ring around the limit, as on a road sign.
+    public var showsRoadSign = true
     public var showsSpeed = true
     public var warnsOverLimit = true
     /// The rider's own limit in km/h; the app does not know the limit of the road.
@@ -38,7 +43,7 @@ public struct BandDisplaySettings: Codable, Equatable, Sendable {
 
     // Display
     public var view = BandHUD.View.map
-    public var mapTheme = MapTheme.dark
+    public var mapTheme = MapTheme.light
     public var signSize = SignSize.large
     public var keepsScreenOn = true
     public var vibratesBeforeTurns = true
@@ -46,6 +51,8 @@ public struct BandDisplaySettings: Codable, Equatable, Sendable {
     public var vibratesOverLimit = true
     public var showsTrip = true
     public var reopensApplication = true
+    /// Map, speed and limit also while no ride is guided.
+    public var showsWithoutRoute = false
 
     public init() {}
 
@@ -73,6 +80,12 @@ public struct BandDisplaySettings: Codable, Equatable, Sendable {
         read(.vibratesOverLimit, into: &vibratesOverLimit)
         read(.showsTrip, into: &showsTrip)
         read(.reopensApplication, into: &reopensApplication)
+        read(.showsRoadSign, into: &showsRoadSign)
+        read(.showsWithoutRoute, into: &showsWithoutRoute)
+        if ((try? values.decode(Int.self, forKey: .revision)) ?? 1) < 2 {
+            view = .map
+            if mapTheme == .dark { mapTheme = .light }
+        }
     }
 
     /// For the exported log.
@@ -80,12 +93,13 @@ public struct BandDisplaySettings: Codable, Equatable, Sendable {
         [
             "view=\(view.rawValue)", "theme=\(mapTheme.rawValue)", "sign=\(signSize.pixels)",
             "screen=\(keepsScreenOn ? "on" : "auto")",
-            showsLimit ? "limit=\(speedLimit)+\(speedTolerance)" : "limit=hidden",
+            showsLimit ? "limit=\(speedLimit)+\(speedTolerance) ring=\(showsRoadSign)" : "limit=hidden",
             showsSpeed ? "" : "speed=hidden",
             warnsOverLimit ? "" : "warning=off",
             "correction=\(speedCorrection)",
             "turn=\(vibratesBeforeTurns ? String(turnDistanceMeters) : "off")",
             "buzzSpeed=\(vibratesOverLimit)", "trip=\(showsTrip)", "reopen=\(reopensApplication)",
+            "free=\(showsWithoutRoute)",
         ].filter { !$0.isEmpty }.joined(separator: " ")
     }
 

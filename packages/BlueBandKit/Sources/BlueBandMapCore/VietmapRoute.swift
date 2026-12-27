@@ -126,6 +126,8 @@ public struct VietmapRouteClient: Sendable {
         case invalidRequest, httpStatus(Int), wrongContentType, invalidResponse, provider(String)
     }
 
+    /// Several routes come in one answer, and each one can be long.
+    private static let maximumBytes = 1_024 * 1_024
     private let transport: any MapHTTPTransport
 
     public init(transport: any MapHTTPTransport) { self.transport = transport }
@@ -134,27 +136,42 @@ public struct VietmapRouteClient: Sendable {
         origin: GeoPoint,
         destination: GeoPoint,
         serviceKey: String,
-        headingDegrees: Int? = nil
+        headingDegrees: Int? = nil,
+        vehicle: RouteVehicle = .motorcycle
     ) async throws -> RoutePlan {
-        let request = try Self.request(
-            origin: origin,
-            destination: destination,
-            serviceKey: serviceKey,
-            headingDegrees: headingDegrees
-        )
+        try Self.parse(try await answer(to: Self.request(origin: origin, destination: destination, serviceKey: serviceKey,
+                                                         headingDegrees: headingDegrees, vehicle: vehicle)))
+    }
+
+    /// The routes to choose from, in the order of the provider.
+    public func routes(
+        origin: GeoPoint,
+        destination: GeoPoint,
+        serviceKey: String,
+        headingDegrees: Int? = nil,
+        vehicle: RouteVehicle
+    ) async throws -> [RoutePlan] {
+        let body = try await answer(to: Self.request(origin: origin, destination: destination, serviceKey: serviceKey,
+                                                     headingDegrees: headingDegrees, vehicle: vehicle, alternatives: true))
+        return RouteChoice.listed(try Self.routes(in: body))
+    }
+
+    private func answer(to request: MapHTTPRequest) async throws -> Data {
         let response = try await transport.execute(request)
         guard response.statusCode == 200 else { throw Error.httpStatus(response.statusCode) }
         if let contentType = response.header(named: "Content-Type") {
             guard contentType.lowercased().hasPrefix("application/json") else { throw Error.wrongContentType }
         }
-        return try Self.parse(response.body)
+        return response.body
     }
 
     public static func request(
         origin: GeoPoint,
         destination: GeoPoint,
         serviceKey: String,
-        headingDegrees: Int?
+        headingDegrees: Int?,
+        vehicle: RouteVehicle = .motorcycle,
+        alternatives: Bool = false
     ) throws -> MapHTTPRequest {
         let key = serviceKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard origin.isValid, destination.isValid, !key.isEmpty, key.utf8.count <= 512,
@@ -165,8 +182,9 @@ public struct VietmapRouteClient: Sendable {
             URLQueryItem(name: "point", value: decimal(origin.latitude) + "," + decimal(origin.longitude)),
             URLQueryItem(name: "point", value: decimal(destination.latitude) + "," + decimal(destination.longitude)),
             URLQueryItem(name: "points_encoded", value: "true"),
-            URLQueryItem(name: "vehicle", value: "motorcycle"),
+            URLQueryItem(name: "vehicle", value: vehicle.rawValue),
         ]
+        if alternatives { components.queryItems?.append(URLQueryItem(name: "alternative", value: "true")) }
         if let headingDegrees { components.queryItems?.append(URLQueryItem(name: "heading", value: String(headingDegrees))) }
         guard let url = components.url else { throw Error.invalidRequest }
         return MapHTTPRequest(
@@ -174,11 +192,18 @@ public struct VietmapRouteClient: Sendable {
             url: url,
             headers: ["Accept": "application/json"],
             body: Data(),
-            maximumResponseBytes: 256 * 1_024
+            maximumResponseBytes: alternatives ? maximumBytes : 256 * 1_024
         )
     }
 
+    /// The shortest path, for a ride that starts without a choice and for a new route on the way.
     public static func parse(_ data: Data) throws -> RoutePlan {
+        guard let route = try routes(in: data).min(by: { $0.distanceMeters < $1.distanceMeters }) else { throw Error.invalidResponse }
+        return route
+    }
+
+    /// Every usable path in the order of the provider.
+    public static func routes(in data: Data) throws -> [RoutePlan] {
         // An extra for the display: whatever stands here must not cost the route.
         struct Milliseconds: Decodable {
             let value: Double?
@@ -211,7 +236,7 @@ public struct VietmapRouteClient: Sendable {
             let code: String
             let paths: [Path]?
         }
-        guard data.count <= 256 * 1_024,
+        guard data.count <= maximumBytes,
               let response = try? JSONDecoder().decode(Response.self, from: data) else { throw Error.invalidResponse }
         guard response.code == "OK" else { throw Error.provider(response.code) }
         guard let paths = response.paths, !paths.isEmpty else { throw Error.invalidResponse }
@@ -240,10 +265,8 @@ public struct VietmapRouteClient: Sendable {
                 durationSeconds: Self.plausibleSeconds(milliseconds: path.time?.value, distance: path.distance)
             )
         }
-        guard let route = validRoutes.min(by: { $0.distanceMeters < $1.distanceMeters }) else {
-            throw Error.invalidResponse
-        }
-        return route
+        guard !validRoutes.isEmpty else { throw Error.invalidResponse }
+        return validRoutes
     }
 
     private static func plausibleSeconds(milliseconds: Double?, distance: Double) -> Double? {
@@ -279,6 +302,12 @@ public struct RouteProgress: Equatable, Sendable {
     public let matchedLocation: GeoPoint?
     public let shouldReroute: Bool
     public let status: NavigationStatus
+
+    /// A place that belongs to no route. Map and marker then take the position as it is.
+    public static func free(at location: GeoPoint, status: NavigationStatus = .navigating) -> RouteProgress {
+        RouteProgress(pointIndex: 0, matchedSegmentIndex: 0, matchedFraction: 0, distanceFromRouteMeters: 0,
+                      matchedLocation: location, shouldReroute: false, status: status)
+    }
 }
 
 public struct RouteProgressTracker: Sendable {
@@ -415,7 +444,7 @@ public struct RouteProgressTracker: Sendable {
         return best
     }
 
-    private static func distanceToSegment(
+    static func distanceToSegment(
         _ point: GeoPoint, _ start: GeoPoint, _ end: GeoPoint, from floor: Double
     ) -> (distance: Double, fraction: Double, length: Double, east: Double, north: Double) {
         let originLatitude = point.latitude * .pi / 180

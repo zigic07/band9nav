@@ -31,6 +31,8 @@ public final class CorridorLink {
     public static let legacyChunkBytes = 216
     public static let largeChunkBytes = 540
     private var chunkBytes = CorridorLink.legacyChunkBytes
+    /// A page that has just started first clears the files of the one before it. Until then it only acknowledges.
+    private static let openings = 4
 
     public var diagnostic: String {
         let mode = !ready ? "full" : displayedSequence < 0 ? "loading" : "tiles"
@@ -63,10 +65,13 @@ public final class CorridorLink {
         let owned = "c-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
         epoch = owned; self.scene = scene
         do {
-            _ = try await send("map.stream.open", ["epoch": .string(owned), "scene": .string(scene), "version": .number(1)])
-            let confirmed = await wait(epoch: owned, duration: min(timeout, .milliseconds(750))) { self.ready }
-            if !confirmed, epoch == owned { fail("unsupportedOrTimeout") }
-            return confirmed
+            for _ in 1...Self.openings {
+                _ = try await send("map.stream.open", ["epoch": .string(owned), "scene": .string(scene), "version": .number(1)])
+                if await wait(epoch: owned, duration: min(timeout, .milliseconds(750)), until: { self.ready }) { return true }
+                guard epoch == owned, !Task.isCancelled else { return false }
+            }
+            fail("unsupportedOrTimeout")
+            return false
         } catch { if epoch == owned { fail("openFailed") }; return false }
     }
 

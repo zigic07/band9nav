@@ -24,13 +24,13 @@ public struct RideAlerts: Sendable {
         public let maneuver: NavigationManeuver
         public let point: GeoPoint
         /// Tells two equal turns close together apart, as long as the route stays the same.
-        public let pointIndex: Int
+        public let step: Int
         public let distanceMeters: Double
 
-        public init(maneuver: NavigationManeuver, point: GeoPoint, pointIndex: Int, distanceMeters: Double) {
+        public init(maneuver: NavigationManeuver, point: GeoPoint, step: Int, distanceMeters: Double) {
             self.maneuver = maneuver
             self.point = point
-            self.pointIndex = pointIndex
+            self.step = step
             self.distanceMeters = distanceMeters
         }
     }
@@ -111,7 +111,7 @@ public struct RideAlerts: Sendable {
 
     private func isSame(_ reported: Turn, _ turn: Turn, onThisRoute: Bool) -> Bool {
         guard reported.maneuver == turn.maneuver else { return false }
-        return onThisRoute ? reported.pointIndex == turn.pointIndex
+        return onThisRoute ? reported.step == turn.step
             : GuidancePresentationPolicy.meters(reported.point, turn.point) < Self.sameTurnMeters
     }
 }
@@ -131,14 +131,14 @@ public enum RideTrip {
         [remainingSeconds.flatMap(time), distance(remainingMeters)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private static func time(_ seconds: Double) -> String? {
+    public static func time(_ seconds: Double) -> String? {
         guard seconds.isFinite, (0..<360_000).contains(seconds) else { return nil }
         let minutes = max(1, Int((seconds / 60).rounded(.up)))
         guard minutes >= 60 else { return "\(minutes) phút" }
         return "\(minutes / 60) g \(minutes % 60 < 10 ? "0" : "")\(minutes % 60)"
     }
 
-    private static func distance(_ meters: Double) -> String? {
+    public static func distance(_ meters: Double) -> String? {
         guard meters.isFinite, (0..<100_000_000).contains(meters) else { return nil }
         let tens = Int((meters / 10).rounded())
         guard tens >= 100 else { return "\(tens * 10) m" }

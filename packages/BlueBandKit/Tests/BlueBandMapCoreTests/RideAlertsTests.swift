@@ -209,7 +209,7 @@ final class RideAlertsTests: XCTestCase {
 
     private func turn(_ distance: Double, _ maneuver: NavigationManeuver = .right, latitude: Double = 10) -> RideAlerts.Turn {
         RideAlerts.Turn(maneuver: maneuver, point: GeoPoint(latitude: latitude, longitude: 106),
-                        pointIndex: Int((latitude * 100_000).rounded()), distanceMeters: distance)
+                        step: Int((latitude * 100_000).rounded()), distanceMeters: distance)
     }
 
     private func run(_ alerts: inout RideAlerts, speeds: [Int], settings: RideAlerts.Settings? = nil) -> [Int: RideAlerts.Alert] {

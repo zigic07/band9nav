@@ -95,6 +95,66 @@ final class NavigationDebugTests: XCTestCase {
         XCTAssertTrue(output.contains("#1 rx 20/0"))
     }
 
+    /// A log of 26 December ended after two minutes of fixes: when the Band left the app could no longer be read from it.
+    func testALongRideKeepsWhatHappensRarely() throws {
+        var log = NavigationDebugLog()
+        log.begin()
+        log.add("navigation.request", "", elapsedMilliseconds: 0, date: Date())
+        for second in 1...3_000 {
+            log.add("guidance.fix", "remainingM=\(second)", elapsedMilliseconds: second * 1_000, date: Date())
+            if second % 100 == 0 { log.add("band.page", "hidden=true", elapsedMilliseconds: second * 1_000, date: Date()) }
+        }
+
+        XCTAssertEqual(log.entries.filter { $0.stage == "band.page" }.count, 30)
+        XCTAssertEqual(log.entries.first?.stage, "navigation.request")
+        XCTAssertEqual(log.entries.filter { $0.stage == "guidance.fix" }.count, NavigationDebugLog.frequentLimit)
+        XCTAssertEqual(log.entries.last?.detail, "hidden=true")
+        XCTAssertEqual(log.entries.map(\.sequence), log.entries.map(\.sequence).sorted(), "The order of the ride stays")
+        XCTAssertEqual(log.entries.last?.sequence, 3_031)
+    }
+
+    func testTheRareEventsHaveALimitToo() {
+        var log = NavigationDebugLog()
+        for number in 1...1_000 { log.add("band.page", "\(number)", elapsedMilliseconds: number, date: Date()) }
+        XCTAssertEqual(log.entries.count, NavigationDebugLog.rareLimit)
+        XCTAssertEqual(log.entries.last?.detail, "1000")
+    }
+
+    func testTheRideBeforeThisOneStaysInTheExport() {
+        var log = NavigationDebugLog()
+        log.begin()
+        log.add("navigation.request", "ride=1", elapsedMilliseconds: 0, date: Date())
+        log.begin()
+        XCTAssertTrue(log.entries.isEmpty)
+        XCTAssertEqual(log.previous.map(\.detail), ["ride=1"])
+        log.add("navigation.request", "ride=2", elapsedMilliseconds: 0, date: Date())
+        let output = NavigationDebugFormatter.export(
+            state: "navigating", start: nil, destination: nil, routeDistanceMeters: nil,
+            alternativePathCount: nil, instructions: [], entries: log.entries, previous: log.previous
+        )
+        let parts = output.components(separatedBy: "previousRide:\n")
+        XCTAssertEqual(parts.count, 2, output)
+        XCTAssertTrue(parts[0].contains("navigation.request ride=2"))
+        XCTAssertTrue(parts[1].contains("navigation.request ride=1"))
+
+        log.begin()
+        log.begin()
+        XCTAssertEqual(log.previous.map(\.detail), ["ride=2"], "A start that wrote nothing does not push out a real ride")
+    }
+
+    func testAnEventWithADateShowsTheClock() throws {
+        let date = try XCTUnwrap(Calendar.current.date(from: DateComponents(
+            year: 2026, month: 12, day: 26, hour: 12, minute: 22, second: 51, nanosecond: 200_000_000
+        )))
+        let output = NavigationDebugFormatter.export(
+            state: "navigating", start: nil, destination: nil, routeDistanceMeters: nil,
+            alternativePathCount: nil, instructions: [], entries: [
+                NavigationDebugEntry(sequence: 4, elapsedMilliseconds: 104_350, stage: "band.display", detail: "view=map", date: date),
+            ]
+        )
+        XCTAssertTrue(output.contains("\n[12:22:51.200 104350ms] #4 band.display view=map\n"), output)
+    }
+
     func testExportSaysSoWhenTheBandLogIsEmpty() {
         let output = NavigationDebugFormatter.export(
             state: "idle", start: nil, destination: nil, routeDistanceMeters: nil,

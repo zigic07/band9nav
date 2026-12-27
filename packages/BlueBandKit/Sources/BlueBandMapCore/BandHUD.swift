@@ -48,6 +48,10 @@ public struct BandHUD: Equatable, Sendable {
     public let speed: Speed
     public let limit: Int?
     public let isOverLimit: Bool
+    /// A red ring around the limit, as on a road sign.
+    public let isRoadSign: Bool
+    /// Without a route the page leaves out the turn and its distance.
+    public let isFree: Bool
     public let trip: String
     public let buzz: BandBuzz?
 
@@ -58,6 +62,8 @@ public struct BandHUD: Equatable, Sendable {
         speed: Speed,
         limit: Int? = nil,
         isOverLimit: Bool = false,
+        isRoadSign: Bool = false,
+        isFree: Bool = false,
         trip: String = "",
         buzz: BandBuzz? = nil
     ) {
@@ -67,6 +73,8 @@ public struct BandHUD: Equatable, Sendable {
         self.speed = if case let .kilometersPerHour(value) = speed { .kilometersPerHour(min(max(value, 0), 299)) } else { speed }
         self.limit = limit.flatMap { $0 > 0 ? min($0, 299) : nil }
         self.isOverLimit = isOverLimit
+        self.isRoadSign = isRoadSign && self.limit != nil
+        self.isFree = isFree
         var trip = trip
         while trip.utf8.count > 48 { trip.removeLast() }
         self.trip = trip
@@ -84,7 +92,11 @@ public struct BandHUD: Equatable, Sendable {
         case .unknown: body["speed"] = .number(-1)
         case let .kilometersPerHour(value): body["speed"] = .number(Double(value))
         }
-        if let limit { body["limit"] = .number(Double(limit)) }
+        if let limit {
+            body["limit"] = .number(Double(limit))
+            if isRoadSign { body["road"] = .bool(true) }
+        }
+        if isFree { body["free"] = .bool(true) }
         if isOverLimit { body["over"] = .bool(true) }
         if !trip.isEmpty { body["trip"] = .string(trip) }
         if let buzz { body["buzz"] = buzz.jsonValue }

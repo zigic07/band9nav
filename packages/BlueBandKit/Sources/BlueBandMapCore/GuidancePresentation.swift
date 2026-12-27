@@ -76,6 +76,23 @@ public enum GuidancePresentationPolicy {
         )
     }
 
+    /// Where a step begins, by its distance along the route. The provider's own place can be the same for several steps.
+    public static func place(ofStep index: Int, on route: RoutePlan) -> GeoPoint? {
+        let total = route.instructions.reduce(0.0) { $0 + $1.distanceMeters }
+        let lengths = zip(route.points, route.points.dropFirst()).map { meters($0, $1) }
+        guard route.instructions.indices.contains(index), total > 0, let first = route.points.first else { return nil }
+        var rest = route.instructions[..<index].reduce(0.0) { $0 + $1.distanceMeters } / total * lengths.reduce(0, +)
+        for (segment, length) in lengths.enumerated() {
+            if rest <= length, length > 0 {
+                let from = route.points[segment], to = route.points[segment + 1], share = rest / length
+                return GeoPoint(latitude: from.latitude + (to.latitude - from.latitude) * share,
+                                longitude: from.longitude + (to.longitude - from.longitude) * share)
+            }
+            rest -= length
+        }
+        return route.points.last ?? first
+    }
+
     private static func distanceSelection(route: RoutePlan, progress: RouteProgress) -> GuidanceSelection? {
         let instructionTotal = route.instructions.reduce(0.0) { $0 + $1.distanceMeters }
         guard let share = traveledShare(route: route, progress: progress), instructionTotal > 0 else { return nil }

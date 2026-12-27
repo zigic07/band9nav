@@ -6,12 +6,49 @@ public struct NavigationDebugEntry: Equatable, Sendable {
     public let elapsedMilliseconds: Int
     public let stage: String
     public let detail: String
+    public let date: Date?
 
-    public init(sequence: Int, elapsedMilliseconds: Int, stage: String, detail: String) {
+    public init(sequence: Int, elapsedMilliseconds: Int, stage: String, detail: String, date: Date? = nil) {
         self.sequence = sequence
         self.elapsedMilliseconds = elapsedMilliseconds
         self.stage = stage
         self.detail = detail
+        self.date = date
+    }
+}
+
+/// The events of this ride and of the one before it. What every fix writes must not push out what happens rarely.
+public struct NavigationDebugLog: Sendable {
+    public static let frequentLimit = 120
+    public static let rareLimit = 300
+    private static let frequent: Set<String> = [
+        "guidance.fix", "nav.update", "gps.low", "map.cell.ready", "map.stream.displayed", "map.pipeline",
+    ]
+
+    public private(set) var entries: [NavigationDebugEntry] = []
+    public private(set) var previous: [NavigationDebugEntry] = []
+    private var sequence = 0
+    private var frequentCount = 0
+
+    public init() {}
+
+    public mutating func begin() {
+        if !entries.isEmpty { previous = entries }
+        entries = []
+        sequence = 0
+        frequentCount = 0
+    }
+
+    public mutating func add(_ stage: String, _ detail: String, elapsedMilliseconds: Int, date: Date) {
+        sequence += 1
+        entries.append(NavigationDebugEntry(sequence: sequence, elapsedMilliseconds: elapsedMilliseconds,
+                                            stage: stage, detail: detail, date: date))
+        let isFrequent = Self.frequent.contains(stage)
+        if isFrequent { frequentCount += 1 }
+        let excess = isFrequent ? frequentCount > Self.frequentLimit : entries.count - frequentCount > Self.rareLimit
+        guard excess, let oldest = entries.firstIndex(where: { Self.frequent.contains($0.stage) == isFrequent }) else { return }
+        entries.remove(at: oldest)
+        if isFrequent { frequentCount -= 1 }
     }
 }
 
@@ -24,6 +61,7 @@ public enum NavigationDebugFormatter {
         alternativePathCount: Int?,
         instructions: [RouteInstruction],
         entries: [NavigationDebugEntry],
+        previous: [NavigationDebugEntry] = [],
         build: String = "unknown",
         runtime: [String: String] = [:],
         bandLog: [BandLogEntry] = []
@@ -62,12 +100,7 @@ public enum NavigationDebugFormatter {
             lines.append("events=none")
         } else {
             lines.append("events:")
-            for entry in entries {
-                lines.append(
-                    "[\(max(0, entry.elapsedMilliseconds))ms] #\(max(0, entry.sequence)) " +
-                    "\(oneLine(entry.stage)) \(oneLine(entry.detail))"
-                )
-            }
+            lines += entries.map(rideLine)
         }
         for (index, instruction) in instructions.enumerated() {
             lines.append(
@@ -79,17 +112,30 @@ public enum NavigationDebugFormatter {
                 "street=\(oneLine(instruction.streetName))"
             )
         }
+        if !previous.isEmpty {
+            lines.append("previousRide:")
+            lines += previous.map(rideLine)
+        }
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// Clock time, because the owner compares these lines with what the Band showed.
+    public static func rideLine(_ entry: NavigationDebugEntry) -> String {
+        let time = entry.date.map { clock($0) + " " } ?? ""
+        return "[\(time)\(max(0, entry.elapsedMilliseconds))ms] #\(max(0, entry.sequence)) " +
+            "\(oneLine(entry.stage)) \(oneLine(entry.detail))"
+    }
+
     public static func bandLine(_ entry: BandLogEntry) -> String {
-        let time = Calendar.current.dateComponents([.hour, .minute, .second, .nanosecond], from: entry.date)
-        let clock = String(
+        "[\(clock(entry.date))] #\(entry.sequence) \(oneLine(entry.stage)) \(oneLine(entry.detail))"
+    }
+
+    /// Clock time, because the owner compares these lines with what the Band showed.
+    private static func clock(_ date: Date) -> String {
+        let time = Calendar.current.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        return String(
             format: "%02ld:%02ld:%02ld.%03ld",
             time.hour ?? 0, time.minute ?? 0, time.second ?? 0, (time.nanosecond ?? 0) / 1_000_000
         )
-        return "[\(clock)] #\(entry.sequence) \(oneLine(entry.stage)) \(oneLine(entry.detail))"
     }
 
     public static func coordinateSummary(_ point: GeoPoint?) -> String {

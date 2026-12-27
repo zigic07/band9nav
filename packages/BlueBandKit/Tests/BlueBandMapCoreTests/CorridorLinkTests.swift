@@ -14,6 +14,47 @@ final class CorridorLinkTests: XCTestCase {
         XCTAssertTrue(link.diagnostic.contains("failure=unsupportedOrTimeout"))
     }
 
+    /// Ride of 26 December 2026: the Band was still clearing old files, only acknowledged the first
+    /// opening, and the rider had one still picture until the end.
+    func testAnOpeningThatIsOnlyAcknowledgedIsRepeatedWithTheSameEpoch() async throws {
+        let peer = CorridorPeer()
+        peer.silentOpenings = 2
+        let link = CorridorLink(timeout: .milliseconds(20)) { try await peer.send($0, $1) }
+        peer.receive = link.consume
+        let enabled = await link.open(scene: "scene-1")
+        XCTAssertTrue(enabled)
+        XCTAssertTrue(link.ready)
+        let openings = peer.messages.filter { $0.topic == "map.stream.open" }
+        XCTAssertEqual(openings.count, 3)
+        XCTAssertTrue(openings.allSatisfy { $0.body["epoch"] == openings[0].body["epoch"] }, "The Band may still be working on the first one")
+        XCTAssertTrue(link.diagnostic.contains("failure=none"))
+    }
+
+    func testABandThatNeverAnswersTheOpeningIsAskedFourTimes() async {
+        let peer = CorridorPeer()
+        peer.silentOpenings = 99
+        let link = CorridorLink(timeout: .milliseconds(5)) { try await peer.send($0, $1) }
+        peer.receive = link.consume
+        let enabled = await link.open(scene: "scene-1")
+        XCTAssertFalse(enabled)
+        XCTAssertEqual(peer.messages.filter { $0.topic == "map.stream.open" }.count, 4)
+        XCTAssertTrue(link.diagnostic.contains("failure=unsupportedOrTimeout"))
+    }
+
+    func testAnOpeningIsNotRepeatedForASceneThatIsGone() async {
+        let peer = CorridorPeer()
+        peer.silentOpenings = 99
+        let link = CorridorLink(timeout: .milliseconds(20)) { try await peer.send($0, $1) }
+        peer.receive = link.consume
+        let opening = Task { await link.open(scene: "scene-1") }
+        while peer.messages.isEmpty { await Task.yield() }
+        link.reset()
+        let enabled = await opening.value
+        XCTAssertFalse(enabled)
+        XCTAssertEqual(peer.messages.count, 1)
+        XCTAssertNil(link.failure, "The next scene starts without the failure of this one")
+    }
+
     func testNativeCleanupBackpressureRetriesAdmissionWithoutResettingTheMap() async throws {
         let peer = CorridorPeer()
         peer.busyBegins = 2
@@ -193,13 +234,16 @@ private final class CorridorPeer {
     var receive: ((ApplicationEnvelope) -> Void)?
     var correlate = true
     var busyBegins = 0
+    var silentOpenings = 0
     var holdChunks = false
     var advertisedChunkBytes: Double?
     var held: [CheckedContinuation<Void, Never>] = []
     func send(_ topic: String, _ body: [String: JSONValue]) async throws -> String {
         messages.append((topic, body))
         let id = "cmd-\(messages.count)"
-        if topic == "map.stream.open" {
+        if topic == "map.stream.open", silentOpenings > 0 {
+            silentOpenings -= 1
+        } else if topic == "map.stream.open" {
             var ready: [String: JSONValue] = ["epoch": body["epoch"]!, "scene": body["scene"]!,
                 "version": .number(1), "cellSize": .number(128), "maximumFiles": .number(30), "maximumResident": .number(24)]
             if let advertisedChunkBytes { ready["cellChunkBytes"] = .number(advertisedChunkBytes) }

@@ -153,6 +153,17 @@ final class VietmapRouteTests: XCTestCase {
         XCTAssertEqual(route.instructions.first?.maneuver, .right)
     }
 
+    func testKeepsEveryValidPathInTheOrderOfTheProviderForTheRiderToChoose() throws {
+        let body = Data(#"{"code":"OK","paths":[{"distance":20,"time":9000,"points_encoded":true,"points":"??gE?gEgE","instructions":[{"distance":20,"heading":0,"sign":0,"interval":[0,2],"street_name":"Long"}]},{"distance":5,"points_encoded":true,"points":"??gE?gEgE","instructions":[{"distance":5,"heading":0,"sign":0,"interval":[0,9],"street_name":"Broken"}]},{"distance":10,"time":4000,"points_encoded":true,"points":"??gE?gEgE","instructions":[{"distance":10,"heading":90,"sign":2,"interval":[0,2],"street_name":"Short"}]}]}"#.utf8)
+
+        let routes = try VietmapRouteClient.routes(in: body)
+
+        XCTAssertEqual(routes.map(\.distanceMeters), [20, 10], "a broken path does not cost the others")
+        XCTAssertEqual(routes.map(\.durationSeconds), [9, 4])
+        XCTAssertEqual(routes.map(\.alternativePathCount), [3, 3])
+        XCTAssertEqual(try VietmapRouteClient.parse(body), routes[1], "without a choice the shortest one is taken, as before")
+    }
+
     func testRejectsInvalidIntervalsAndSelectsShortestOfMultiplePaths() throws {
         let invalidInterval = Data(#"{"code":"OK","paths":[{"distance":1,"points_encoded":true,"points":"????","instructions":[{"distance":1,"heading":0,"sign":0,"interval":[0,9],"street_name":""}]}]}"#.utf8)
         let multiplePaths = Data(#"{"code":"OK","paths":[{"distance":1,"points_encoded":true,"points":"????","instructions":[]},{"distance":1,"points_encoded":true,"points":"????","instructions":[]}]}"#.utf8)
@@ -175,6 +186,27 @@ final class VietmapRouteTests: XCTestCase {
         XCTAssertEqual(query.filter { $0.name == "vehicle" }.first?.value, "motorcycle")
         XCTAssertEqual(query.filter { $0.name == "points_encoded" }.first?.value, "true")
         XCTAssertFalse(query.contains { $0.name == "annotations" })
+        XCTAssertFalse(query.contains { $0.name == "alternative" })
+    }
+
+    func testAsksForSeveralRoutesOfACarWithRoomForALongAnswer() throws {
+        let request = try VietmapRouteClient.request(
+            origin: GeoPoint(latitude: 10.1, longitude: 106.1), destination: GeoPoint(latitude: 10.2, longitude: 106.2),
+            serviceKey: "secret", headingDegrees: nil, vehicle: .car, alternatives: true
+        )
+        let query = try XCTUnwrap(URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.filter { $0.name == "vehicle" }.map(\.value), ["car"])
+        XCTAssertEqual(query.filter { $0.name == "alternative" }.map(\.value), ["true"])
+        XCTAssertEqual(request.maximumResponseBytes, 1_024 * 1_024)
+    }
+
+    func testTheClientGivesTheRoutesOfOneAnswer() async throws {
+        let transport = OneAnswer(body: Data(#"{"code":"OK","paths":[{"distance":20,"points_encoded":true,"points":"??gE?gEgE","instructions":[]},{"distance":10,"points_encoded":true,"points":"??gE?","instructions":[]}]}"#.utf8))
+        let routes = try await VietmapRouteClient(transport: transport).routes(
+            origin: GeoPoint(latitude: 10, longitude: 106), destination: GeoPoint(latitude: 10.1, longitude: 106), serviceKey: "secret", vehicle: .car)
+        XCTAssertEqual(routes.map(\.distanceMeters), [20, 10])
+        let url = await transport.lastURL?.absoluteString ?? ""
+        XCTAssertTrue(url.contains("alternative=true") && url.contains("vehicle=car"), "The key stays out of this message")
     }
 
     func testProgressIsMonotonicAndRequestsRerouteAfterThreeGoodOffRouteFixes() throws {
@@ -449,5 +481,17 @@ final class VietmapRouteTests: XCTestCase {
         XCTAssertEqual(next.matchedSegmentIndex, 0)
         XCTAssertEqual(next.matchedFraction, 0.7, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(next.matchedLocation).latitude, 10.0007, accuracy: 0.000001)
+    }
+}
+
+private actor OneAnswer: MapHTTPTransport {
+    private let body: Data
+    private(set) var lastURL: URL?
+
+    init(body: Data) { self.body = body }
+
+    func execute(_ request: MapHTTPRequest) async throws -> MapHTTPResponse {
+        lastURL = request.url
+        return MapHTTPResponse(statusCode: 200, headers: ["Content-Type": "application/json"], body: body)
     }
 }
