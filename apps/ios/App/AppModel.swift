@@ -39,6 +39,8 @@ final class AppModel: ObservableObject {
         let location: CLLocation
         let tileMapKey: String
         let bearingDegrees: Double
+        /// Without a route: only the streets around the rider.
+        var isFree = false
         var isLight = false
         var queuedAt = Date()
     }
@@ -72,8 +74,11 @@ final class AppModel: ObservableObject {
     private var placeSearchIsActive = false
     @Published var echoInput = "PING"
     @Published private(set) var hasSavedKey = false
-    @Published private(set) var hasTileMapKey = false
     @Published private(set) var hasServiceKey = false
+    @Published private var mapKey: String?
+    var hasTileMapKey: Bool { mapKey != nil }
+    /// For the large map on the iPhone. The address contains the key: neither may be logged.
+    var mapStyleURL: URL? { mapKey.flatMap(mapStyle) }
     @Published private(set) var candidates: [BandCandidate] = []
     @Published private(set) var rememberedBand: RememberedBand?
     @Published private(set) var sessionState: SessionState = .idle
@@ -81,9 +86,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var snapshot = BandSnapshot()
     @Published private(set) var events: [EchoEntry] = []
     @Published private(set) var navigationState: LiveNavigationState = .idle
-    @Published private(set) var navigationManeuver: NavigationManeuver = .straight
-    @Published private(set) var navigationDistanceMeters = 0
-    @Published private(set) var navigationStreet = ""
     @Published private(set) var routePreviewPNG: Data?
     @Published private(set) var routePreviewTiles: (viewport: CorridorViewport, images: [CorridorCell: UIImage], isLight: Bool)?
     @Published private(set) var navigationStart: GeoPoint?
@@ -91,11 +93,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var navigationRouteDistanceMeters: Int?
     @Published private(set) var navigationAlternativePathCount: Int?
     @Published private(set) var navigationInstructions: [RouteInstruction] = []
-    @Published private(set) var navigationDebugEntries: [NavigationDebugEntry] = []
+    private var navigationDebugLog = NavigationDebugLog()
+    /// Not published, because every line would redraw every screen. The log page asks for it once a second.
+    var navigationDebugEntries: [NavigationDebugEntry] { navigationDebugLog.entries }
     /// Sign-ins and quick-app packets; unlike the navigation log it is not reset by a new navigation.
     @Published private(set) var bandLog: [BandLogEntry] = []
     @Published private(set) var errorMessage: String?
-    @Published private(set) var locationHealth = "Chưa bắt đầu định vị"
     @Published private(set) var locationNeedsSettings = false
     @Published private(set) var lastMapFixAgeMilliseconds: Int?
     @Published private(set) var latencyViolations = 0
@@ -109,6 +112,19 @@ final class AppModel: ObservableObject {
     /// The page that runs on the Band; nil until it has introduced itself.
     @Published private(set) var bandPage: BandPage?
     @Published private(set) var vibrationTestMessage: String?
+    /// For the map, the banner and the picture of the Band on the iPhone.
+    let feed = RideFeed()
+    @Published var routeVehicle: RouteVehicle { didSet { routeVehicleChanged(from: oldValue) } }
+    /// The routes that the owner looks at before a ride.
+    @Published private(set) var routeOffer: RouteOffer?
+    @Published private(set) var isFindingRoutes = false
+    @Published private(set) var routeMessage: String?
+    /// Map and speed on the Band while no ride is guided (ADR 0028).
+    @Published private(set) var isFreeDriving = false
+    /// The Band ended the link. Only `reconnect()` or `disconnect()` leave this state.
+    @Published private(set) var isLinkLost = false
+    /// When battery, model and firmware were read; the Band is asked once per connection.
+    @Published private(set) var proofReadAt: Date?
     private var navigationReplay: NavigationReplay?
     private var automaticRunID: UUID?
     private var automaticFinishTask: Task<Void, Never>?
@@ -167,7 +183,11 @@ final class AppModel: ObservableObject {
     private var eventTask: Task<Void, Never>?
     private let activationTiming: BandActivationTiming
     private var activationTask: Task<Void, Never>?
+    private var connectionTask: Task<Void, Swift.Error>?
     private var connectedBand: BandCandidate?
+    private var routeSearchTask: Task<Void, Never>?
+    private let routeFixLimit: Duration
+    private let mapStyle: @MainActor (String) -> URL?
     private var navigationTask: Task<Void, Never>?
     private var navigationGeneration = 0
     private var rerouteTask: Task<Void, Never>?
@@ -182,8 +202,8 @@ final class AppModel: ObservableObject {
     private var activeSnapshotAnchor: GeoPoint?
     private var lastSnapshotRefreshStartedAt: Date?
     private var snapshotRetryAfter = Date.distantPast
-    private var navigationStartedMilliseconds = 0
-    private var navigationDebugSequence = 0
+    private var navigationStartedMilliseconds = AppModel.nowMilliseconds()
+    private var lastGPSHealth = ""
     private var navigationScreenIsActive = false
     private var gpsWaitMilliseconds = 0
     private var routeRequestMilliseconds = 0
@@ -203,6 +223,8 @@ final class AppModel: ObservableObject {
     private var corridorCloseTask: Task<Void, Never>?
     private var corridorGeneration = 0
     private var corridorUnavailable = false
+    /// A page that has just started may still be busy; the ride asks again later.
+    private var corridorRetryAt = 0.0
     private var corridorLastReset = "none"
     private var corridorCellProgress: [CorridorCell: RouteProgress] = [:]
     private var corridorCellImages: [CorridorCell: UIImage] = [:]
@@ -223,6 +245,14 @@ final class AppModel: ObservableObject {
     private var stopDelivery: Task<Void, Never>?
     private var keeper = BandApplicationKeeper()
     private var lastConnectedAt: Double?
+    /// How long the Band keeps showing how a ride ended, before map and speed return without a route.
+    private let freePauses: (stop: Duration, arrival: Duration)
+    private var freeDrivingStart: Task<Void, Never>?
+    /// The last direction in which the rider without a route really moved.
+    private var freeBearing: Double?
+    /// Where they have been, and since when.
+    private var freePlace: (point: GeoPoint?, since: Double) = (nil, 0)
+    private var hasAskedForPage = false
     // Work that was cancelled may end later than its successor starts, and then must not touch it.
     private var updateOwner = 0
     private var snapshotOwner = 0
@@ -248,11 +278,18 @@ final class AppModel: ObservableObject {
         replayFactory: @escaping @MainActor (Bool) -> NavigationReplay = { NavigationReplay(fullFlow: $0) },
         activation: BandActivationTiming = BandActivationTiming(),
         uptime: @escaping @MainActor () -> Double = { ProcessInfo.processInfo.systemUptime },
-        heartbeat: Duration = .seconds(1)
+        heartbeat: Duration = .seconds(1),
+        freePauses: (stop: Duration, arrival: Duration) = (.seconds(5), .seconds(30)),
+        routeFixLimit: Duration = .seconds(15),
+        mapStyle: @escaping @MainActor (String) -> URL? = { VietmapSnapshotRenderer.styleURL(tileMapKey: $0) }
     ) {
         activationTiming = activation
         self.uptime = uptime
         self.heartbeat = heartbeat
+        self.freePauses = freePauses
+        self.routeFixLimit = routeFixLimit
+        self.mapStyle = mapStyle
+        routeVehicle = defaults.string(forKey: Self.routeVehicleKey).flatMap(RouteVehicle.init) ?? .motorcycle
         bandDisplay = defaults.data(forKey: Self.bandDisplayKey)
             .flatMap { try? JSONDecoder().decode(BandDisplaySettings.self, from: $0) } ?? BandDisplaySettings()
         let trace = performanceTrace ?? PerformanceTraceRecorder(directory:
@@ -302,14 +339,17 @@ final class AppModel: ObservableObject {
         loadVietmapKeyHealth()
         locationClient.onHealthChange = { [weak self] in
             guard let self, navigationReplay == nil else { return }
-            locationHealth = locationClient.healthText
-            locationNeedsSettings = locationClient.needsSettings
+            if locationNeedsSettings != locationClient.needsSettings { locationNeedsSettings = locationClient.needsSettings }
+            // Every fix calls this. Only what changes is worth a line.
+            guard lastGPSHealth != locationClient.lastEvent else { return }
+            lastGPSHealth = locationClient.lastEvent
             logNavigation("gps.health", locationClient.diagnostic)
         }
         locationClient.onFixObserved = { [weak self] location, accepted, reason in
             guard let self, navigationReplay == nil else { return }
             performanceFixes.received(timestamp: location.timestamp, accuracy: location.horizontalAccuracy,
                 speed: location.speed, accepted: accepted, reason: reason)
+            if reason != "invalidOrOld" { feed.moved(to: location) }
         }
         Task { [weak self, changes = session.log.changes] in
             for await _ in changes {
@@ -330,6 +370,7 @@ final class AppModel: ObservableObject {
                 scene: activeSceneID, epoch: corridorLink.epoch, viewSequence: seq,
                 metrics: ["x": .number(Double(view.x)), "y": .number(Double(view.y)), "missingCells": .number(Double(missing))])
         }
+        feed.offer(nil, destination: destination)
     }
 
     var pickerCandidates: [BandCandidate] { BandCandidateOrdering.order(candidates, remembered: rememberedBand) }
@@ -390,7 +431,7 @@ final class AppModel: ObservableObject {
         do {
             let value = kind == .tileMap ? tileMapKeyInput : serviceKeyInput
             try vietmapKeyStore.save(value, kind: kind)
-            if kind == .tileMap { tileMapKeyInput = ""; hasTileMapKey = true }
+            if kind == .tileMap { tileMapKeyInput = ""; mapKey = loadVietmapKey(.tileMap) }
             else { serviceKeyInput = ""; hasServiceKey = true }
             if kind == .tileMap { updateNavigationPrewarming() }
         } catch { errorMessage = "Không lưu được cấu hình Vietmap vào Keychain." }
@@ -399,7 +440,7 @@ final class AppModel: ObservableObject {
     func deleteVietmapKey(_ kind: VietmapKeyKind) {
         do {
             try vietmapKeyStore.delete(kind)
-            if kind == .tileMap { tileMapKeyInput = ""; hasTileMapKey = false }
+            if kind == .tileMap { tileMapKeyInput = ""; mapKey = nil }
             else { serviceKeyInput = ""; hasServiceKey = false }
             if kind == .tileMap { updateNavigationPrewarming() }
         } catch { errorMessage = "Không xóa được cấu hình Vietmap khỏi Keychain." }
@@ -413,6 +454,100 @@ final class AppModel: ObservableObject {
         defaults.set(destinationLatitudeInput, forKey: "destinationLatitude")
         defaults.set(destinationLongitudeInput, forKey: "destinationLongitude")
         errorMessage = nil
+        if routeOffer?.destination != destination { dropRouteOffer() }
+    }
+
+    /// From the field for coordinates. False when the text names no place.
+    func setDestination(coordinates text: String) -> Bool {
+        guard !isNavigationRunning, let point = GeoPoint(text: text) else { return false }
+        setDestination(point, name: "")
+        return true
+    }
+
+    /// The "x" in the search field.
+    func clearDestination() {
+        guard !isNavigationRunning else { return }
+        destinationLatitudeInput = ""
+        destinationLongitudeInput = ""
+        destinationName = ""
+        destinationNameOwner = ""
+        for key in ["destinationLatitude", "destinationLongitude", "destinationName", "destinationNameOwner"] {
+            defaults.removeObject(forKey: key)
+        }
+        dropRouteOffer()
+    }
+
+    // MARK: - Choice of routes
+
+    private static let routeVehicleKey = "routeVehicle"
+
+    private func routeVehicleChanged(from old: RouteVehicle) {
+        guard routeVehicle != old else { return }
+        defaults.set(routeVehicle.rawValue, forKey: Self.routeVehicleKey)
+        let isLooking = routeOffer != nil || isFindingRoutes
+        dropRouteOffer()
+        if isLooking { findRoutes() }
+    }
+
+    /// Asks for up to three routes. Only on request: every answer counts against the owner's provider key.
+    func findRoutes() {
+        guard !isNavigationRunning else { return }
+        dropRouteOffer()
+        guard let destination else { routeMessage = "Hãy chọn điểm đến trước."; return }
+        guard let serviceKey = loadVietmapKey(.service) else {
+            routeMessage = "Hãy lưu Vietmap Service/API key trong Cài đặt trước."
+            return
+        }
+        let vehicle = routeVehicle
+        isFindingRoutes = true
+        routeSearchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                guard let start = try await recentPlace() else {
+                    isFindingRoutes = false
+                    routeMessage = "Chưa có vị trí GPS đủ chính xác. Hãy ra chỗ thoáng rồi thử lại."
+                    return
+                }
+                let routes = try await routeClient.routes(
+                    origin: start.geoPoint, destination: destination, serviceKey: serviceKey,
+                    headingDegrees: Self.initialRouteHeading(courseDegrees: start.course, speedMetersPerSecond: start.speed),
+                    vehicle: vehicle
+                )
+                try Task.checkCancellation()
+                isFindingRoutes = false
+                routeOffer = RouteOffer(routes: routes, origin: start.geoPoint, destination: destination,
+                                        vehicle: vehicle, loadedAt: uptime())
+                feed.offer(routeOffer, destination: destination)
+            } catch {
+                guard !Task.isCancelled else { return }
+                isFindingRoutes = false
+                routeMessage = Self.failureText(Self.navigationErrorCode(for: error))
+            }
+        }
+    }
+
+    func pickRoute(_ index: Int) {
+        routeOffer?.pick(index)
+        feed.offer(routeOffer, destination: destination)
+    }
+
+    private func dropRouteOffer() {
+        routeSearchTask?.cancel()
+        routeSearchTask = nil
+        isFindingRoutes = false
+        routeOffer = nil
+        routeMessage = nil
+        feed.offer(nil, destination: destination)
+    }
+
+    /// The open map keeps the GPS running, so this mostly answers at once.
+    private func recentPlace() async throws -> CLLocation? {
+        let deadline = ContinuousClock.now + routeFixLimit
+        while true {
+            if let location = locationClient.recentLocation() { return location }
+            guard ContinuousClock.now < deadline else { return nil }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     // MARK: - Band 9 fork: destination search
@@ -422,6 +557,13 @@ final class AppModel: ObservableObject {
         guard destination != nil else { return nil }
         if !destinationName.isEmpty, destinationNameOwner == destinationCoordinateKey { return destinationName }
         return destinationLatitudeInput + ", " + destinationLongitudeInput
+    }
+
+    /// The picked place without its address, and the address; or only the coordinates.
+    var destinationTitle: (name: String, address: String)? {
+        guard let label = destinationLabel else { return nil }
+        guard !destinationName.isEmpty, label == destinationName, let comma = label.firstIndex(of: ",") else { return (label, "") }
+        return (String(label[..<comma]), label[label.index(after: comma)...].trimmingCharacters(in: .whitespaces))
     }
 
     private var destinationCoordinateKey: String { destinationLatitudeInput + "," + destinationLongitudeInput }
@@ -449,7 +591,7 @@ final class AppModel: ObservableObject {
         guard let serviceKey = loadVietmapKey(.service) else {
             placeSuggestions = []
             isSearchingPlaces = false
-            placeSearchMessage = "Hãy lưu Vietmap Service/API key trong Cấu hình trước khi tìm."
+            placeSearchMessage = "Hãy lưu Vietmap Service/API key trong Cài đặt trước khi tìm."
             return
         }
         let focus = locationClient.searchBiasLocation?.geoPoint
@@ -479,7 +621,7 @@ final class AppModel: ObservableObject {
             return false
         }
         guard let serviceKey = loadVietmapKey(.service) else {
-            placeSearchMessage = "Hãy lưu Vietmap Service/API key trong Cấu hình trước khi tìm."
+            placeSearchMessage = "Hãy lưu Vietmap Service/API key trong Cài đặt trước khi tìm."
             return false
         }
         placeSearchTask?.cancel()
@@ -532,7 +674,7 @@ final class AppModel: ObservableObject {
         }
         switch failure {
         case .httpStatus(401):
-            return "Vietmap từ chối API key (401). Kiểm tra Service/API key trong Cấu hình."
+            return "Vietmap từ chối API key (401). Kiểm tra Service/API key trong Cài đặt."
         case .httpStatus(423):
             return "Vietmap báo hết hạn mức hoặc key chưa bật dịch vụ tìm kiếm (423). Cần Service key, không phải TileMap key."
         case .httpStatus(429):
@@ -589,15 +731,42 @@ final class AppModel: ObservableObject {
         guard sessionState == .idle || sessionState == .scanning else { return }
         guard let key = loadAuthKeyForConnection() else { return }
         if sessionState == .scanning { await stopScan() }
+        errorMessage = nil
+        // Without a limit a Band that is out of reach would block the app until it comes back.
+        let opening = Task { try await openSession(with: candidate, key: key, linkLimit: activationTiming.linkLimit) }
+        connectionTask = opening
         do {
-            try await openSession(with: candidate, key: key)
+            try await opening.value
+            connectionTask = nil
             await openBandApplication()
         } catch {
+            // `disconnect()` has withdrawn it and puts the state back itself.
+            guard !opening.isCancelled else { return }
+            connectionTask = nil
             await session.disconnect()
             sessionState = .idle
             rpkState = .locked
             errorMessage = safeMessage(for: error)
         }
+    }
+
+    /// One tap for the Band of last time, without looking for others first.
+    func connectToRememberedBand() async {
+        guard let rememberedBand else { return }
+        await connect(to: BandCandidate(id: rememberedBand.id, name: rememberedBand.name, rssi: nil))
+    }
+
+    /// After the Band ended the link: closes what is left of it and connects again.
+    func reconnect() async {
+        guard isLinkLost, let band = connectedBand else { return }
+        await disconnect()
+        await connect(to: band)
+    }
+
+    /// The owner has read it. While the Band app is being opened the same text ends the wait for it.
+    func dismissError() {
+        guard !isOpeningBandApplication, !isStartingNavigation, activationTask == nil else { return }
+        errorMessage = nil
     }
 
     private func loadAuthKeyForConnection() -> AuthKey? {
@@ -610,9 +779,11 @@ final class AppModel: ObservableObject {
 
     private func openSession(with candidate: BandCandidate, key: AuthKey, linkLimit: Duration? = nil) async throws {
         sessionState = .connecting
+        isLinkLost = false
         try await session.connect(candidate: candidate, authKey: key, linkLimit: linkLimit)
         sessionState = .readingDeviceProof
         snapshot = try await session.requestProofData()
+        proofReadAt = Date()
         let band = RememberedBand(id: candidate.id, name: candidate.name, lastConnectedAt: Date())
         bandStore.save(band)
         rememberedBand = band
@@ -676,7 +847,10 @@ final class AppModel: ObservableObject {
             return
         }
         isStartingNavigation = true
-        defer { isStartingNavigation = false }
+        defer {
+            isStartingNavigation = false
+            updateFreeDriving()
+        }
 
         let wasReady = rpkState == .ready
         if let result = await openBandApplication(), result != .launched, rpkState != .ready {
@@ -729,6 +903,7 @@ final class AppModel: ObservableObject {
         await task.value
         activationTask = nil
         bandActivationStatus = nil
+        updateFreeDriving()
     }
 
     /// Cancelled only by `disconnect()`, which then also puts the state back to idle.
@@ -788,6 +963,12 @@ final class AppModel: ObservableObject {
 
     func disconnect() async {
         guard sessionState != .idle else { return }
+        if let connectionTask {
+            connectionTask.cancel()
+            await session.disconnect()
+            _ = await connectionTask.result
+            self.connectionTask = nil
+        }
         if let activationTask {
             activationTask.cancel()
             // A write that the Band never answers ends only when the session closes.
@@ -803,6 +984,8 @@ final class AppModel: ObservableObject {
     private func closeSession() async {
         // Closing takes a while when the Band is out of range, and nothing may start for it meanwhile.
         rpkState = .locked
+        isLinkLost = false
+        endFreeDriving(tellsBand: false)
         stopNavigation()
         sessionState = .disconnecting
         eventTask?.cancel()
@@ -810,6 +993,9 @@ final class AppModel: ObservableObject {
         forgetBandPage()
         await session.disconnect()
     }
+
+    /// The automatic test counts as a running navigation, but nobody is guided.
+    var isTestRunning: Bool { isNavigationRunning && automaticRunID != nil }
 
     func startAutomaticNavigationTest(fullFlow: Bool = false) {
         guard !isNavigationRunning else { return }
@@ -827,6 +1013,9 @@ final class AppModel: ObservableObject {
 
     func startNavigation() {
         guard !isNavigationRunning else { return }
+        // Without the message that ends it, or the Band would go dark right before the ride.
+        endFreeDriving(tellsBand: false)
+        defer { updateFreeDriving() }
         exportOwner = UUID()
         preparedPerformanceTrace = nil; preparedTraceID = nil
         let intentUptime = ProcessInfo.processInfo.systemUptime
@@ -848,13 +1037,14 @@ final class AppModel: ObservableObject {
             metadata["transferWindow"] = .number(4)
             metadata["inAppReplay"] = .bool(automatic)
             metadata["replayProfile"] = .string(automaticFullFlow ? "full-flow-v1" : automatic ? "provider-route" : "none")
+            metadata["bandDisplay"] = .string(bandDisplay.summary)
             performanceTrace.start(metadata: metadata)
             performanceTrace.record("navigation.intent", metrics: ["sampleUptimeMs": .number(intentUptime * 1000),
                 "intentAdmissionDelayMs": .number((ProcessInfo.processInfo.systemUptime - intentUptime) * 1000)])
         }
         guard rpkState == .ready else {
             navigationState = .failed("RPK_NOT_READY")
-            errorMessage = "Navigation Failed (RPK_NOT_READY). Hãy kết nối và chờ xác thực band."
+            errorMessage = Self.failureText("RPK_NOT_READY")
             logNavigation("navigation.rejected", "reason=RPK_NOT_READY")
             if automatic { rejectAutomaticTest("RPK_NOT_READY") }
             else { performanceTrace.end(reason: "rejected-rpk-not-ready") }
@@ -863,22 +1053,24 @@ final class AppModel: ObservableObject {
         guard let destination = automatic ? (automaticFullFlow ? NavigationReplay.fullFlowRoute.points.last : NavigationReplay.destination) : destination,
               let serviceKey = loadVietmapKey(.service) else {
             navigationState = .failed("CONFIG_MISSING")
-            errorMessage = "Navigation Failed (CONFIG_MISSING). Hãy chọn điểm đến và lưu Service/API key."
+            errorMessage = Self.failureText("CONFIG_MISSING")
             logNavigation("navigation.rejected", "reason=CONFIG_MISSING")
             if automatic { rejectAutomaticTest("CONFIG_MISSING") }
             else { performanceTrace.end(reason: "rejected-config-missing") }
             return
         }
         if !automatic { saveDestination() }
+        let offer = automatic ? nil : routeOffer, vehicle = automatic ? .motorcycle : routeVehicle
         isNavigationRunning = true
         automaticPreflight = automatic
         capturePerformanceDiagnostics()
         navigationDestination = destination
+        feed.begin(destination: destination)
         let tileMapAvailability = loadVietmapKey(.tileMap)?.isEmpty == false ? "present" : "absent"
         logNavigation(
             "navigation.start",
             "destination=\(NavigationDebugFormatter.coordinateSummary(destination)) " +
-            "serviceKey=present tileMapKey=\(tileMapAvailability)"
+            "serviceKey=present tileMapKey=\(tileMapAvailability) vehicle=\(vehicle.rawValue) \(bandDisplay.summary)"
         )
         navigationGeneration += 1
         snapshotRetryAfter = .distantPast
@@ -909,14 +1101,22 @@ final class AppModel: ObservableObject {
                 destination: destination,
                 serviceKey: serviceKey,
                 tileMapKey: loadVietmapKey(.tileMap) ?? "",
+                offer: offer,
+                vehicle: vehicle,
                 generation: generation
             )
         }
     }
 
     func stopNavigation(reason: String = "stopped") {
+        // The last ride has arrived long ago, and the Band shows map and speed without a route again.
+        guard !isFreeDriving else {
+            navigationState = .idle
+            clearFeed()
+            return
+        }
         performanceTrace.record("navigation.stop.requested", metrics: ["reason": .string(reason)])
-        let wasAutomatic = automaticRunID != nil
+        let wasAutomatic = automaticRunID != nil, wasRunning = isNavigationRunning
         if isNavigationRunning { endRideOnBand() }
         automaticFinishTask?.cancel(); automaticFinishTask = nil
         automaticHealthTask?.cancel(); automaticHealthTask = nil
@@ -928,6 +1128,7 @@ final class AppModel: ObservableObject {
         automaticFullFlow = false; automaticDraining = false; automaticZoomOverride = nil
         isNavigationRunning = false
         navigationState = .idle
+        clearFeed()
         performanceTrace.record("navigation.stopped", metrics: ["reason": .string(reason)])
         performanceTrace.end(reason: reason)
         if wasAutomatic {
@@ -935,6 +1136,13 @@ final class AppModel: ObservableObject {
             prepareAutomaticExport(reason: reason)
         }
         updateNavigationPrewarming()
+        updateFreeDriving(after: wasRunning ? freePauses.stop : .zero)
+    }
+
+    /// The iPhone leaves the ride: its map shows the destination again, and the routes that are still offered.
+    private func clearFeed() {
+        feed.end()
+        feed.offer(routeOffer, destination: destination)
     }
 
     private func cancelNavigationWork() {
@@ -1135,22 +1343,22 @@ final class AppModel: ObservableObject {
         snapshotRenderer.setApplicationActive(state == "active")
         updateNavigationPrewarming()
         logNavigation("app.state", state)
+        updateFreeDriving()
     }
 
     private func updateNavigationPrewarming() {
-        if navigationReplay == nil, navigationScreenIsActive, rpkState == .ready, applicationState == "active" {
-            locationClient.startPrewarming()
-            if let key = loadVietmapKey(.tileMap) { snapshotRenderer.prewarm(tileMapKey: key, owner: navigationGeneration) }
-            else { snapshotRenderer.stopPrewarming() }
-        } else {
-            // Band 9 fork: the destination search only needs a rough position to rank nearby places first.
-            if placeSearchIsActive, navigationReplay == nil, applicationState == "active" { locationClient.startPrewarming() }
-            else { locationClient.stopPrewarming() }
-            snapshotRenderer.stopPrewarming()
-        }
+        let isOpen = navigationReplay == nil && applicationState == "active"
+        // The map on the iPhone shows the rider, and the search ranks what is near first.
+        if isOpen, navigationScreenIsActive || placeSearchIsActive { locationClient.startPrewarming() }
+        else { locationClient.stopPrewarming() }
+        if isOpen, navigationScreenIsActive, rpkState == .ready, let key = loadVietmapKey(.tileMap) {
+            snapshotRenderer.prewarm(tileMapKey: key, owner: navigationGeneration)
+        } else { snapshotRenderer.stopPrewarming() }
     }
 
-    private func runNavigation(destination: GeoPoint, serviceKey: String, tileMapKey: String, generation: Int) async {
+    private func runNavigation(
+        destination: GeoPoint, serviceKey: String, tileMapKey: String, offer: RouteOffer?, vehicle: RouteVehicle, generation: Int
+    ) async {
         defer {
             if generation == navigationGeneration {
                 if automaticRunID != nil {
@@ -1168,11 +1376,14 @@ final class AppModel: ObservableObject {
                 heartbeatTask = nil
                 navigationTask = nil
                 isNavigationRunning = false
-                if navigationState != .arrived {
+                let hasArrived = navigationState == .arrived
+                if hasArrived { feed.arrived() } else {
                     // An update that still waits would light the Band again. The last one after an arrival has to go out.
                     resetUpdates()
                     endRideOnBand()
+                    clearFeed()
                 }
+                updateFreeDriving(after: hasArrived ? freePauses.arrival : freePauses.stop)
                 }
             }
         }
@@ -1206,17 +1417,23 @@ final class AppModel: ObservableObject {
                 "start=\(NavigationDebugFormatter.coordinateSummary(first.geoPoint)) " +
                 "accuracyM=\(Int(first.horizontalAccuracy.rounded()))"
             )
-            var route = try await makeRoute(
-                from: first,
-                to: destination,
-                serviceKey: serviceKey,
-                heading: Self.initialRouteHeading(
-                    courseDegrees: first.course,
-                    speedMetersPerSecond: first.speed
-                ),
-                generation: generation
-            )
+            let refusal = offer?.refusal(destination: destination, vehicle: vehicle, location: first.geoPoint,
+                metersPerSecond: first.speed, courseDegrees: first.course, now: uptime())
+            var route: RoutePlan
+            if let offer, refusal == nil {
+                logNavigation("route.offer", "used=\(offer.pickedIndex + 1)/\(offer.routes.count)")
+                route = offer.picked
+                adopt(route)
+            } else {
+                if let refusal { logNavigation("route.offer", "refused=\(refusal.rawValue)") }
+                route = try await makeRoute(
+                    from: first, to: destination, serviceKey: serviceKey,
+                    heading: Self.initialRouteHeading(courseDegrees: first.course, speedMetersPerSecond: first.speed),
+                    vehicle: vehicle, picked: offer.map { ($0.picked, nil) }, generation: generation
+                )
+            }
             try checkNavigationOwner(generation)
+            routeOffer = nil
             first = (navigationReplay != nil ? navigationReplay?.recentLocation() : locationClient.recentLocation()) ?? first
             navigationReplay?.follow(route: route)
             var tracker = RouteProgressTracker()
@@ -1245,7 +1462,7 @@ final class AppModel: ObservableObject {
             follow(fix, selection: selection)
             scheduleRefresh(fix, reason: "initial")
             var lastReroute = Date.distantPast
-            var routeOrigin = navigationStart ?? first.geoPoint
+            var routeOrigin = refusal == nil ? offer?.origin ?? navigationStart ?? first.geoPoint : navigationStart ?? first.geoPoint
             var lastGoodLocation = first.geoPoint
             sendNavigationUpdate(fix, status: .navigating)
 
@@ -1297,13 +1514,16 @@ final class AppModel: ObservableObject {
                     navigationState = .rerouting
                     sendNavigationUpdate(fix, status: .rerouting)
                     lastReroute = Date()
+                    // Without a choice of the owner any road will do.
+                    let picked = offer == nil ? nil : (route, progress as RouteProgress?)
                     rerouteTask = Task { @MainActor [weak self] in
                         guard let self else { return }
                         defer { if generation == navigationGeneration { rerouteTask = nil } }
                         do {
                             let replacement = try await makeRoute(
                                 from: location, to: destination, serviceKey: serviceKey,
-                                heading: Self.routeHeading(courseDegrees: location.course), generation: generation
+                                heading: Self.routeHeading(courseDegrees: location.course),
+                                vehicle: vehicle, picked: picked, generation: generation
                             )
                             try checkNavigationOwner(generation)
                             pendingReroute = (replacement, location.geoPoint)
@@ -1341,7 +1561,7 @@ final class AppModel: ObservableObject {
                     refreshContext.distanceFromAnchorMeters >= 1 || snapshotRefreshTask != nil)) {
                     scheduleRefresh(fix, reason: refreshReason)
                 }
-                navigationState = Self.state(status)
+                setRideState(Self.state(status))
                 sendNavigationUpdate(fix, status: status)
                 let routeDistance = progress.distanceFromRouteMeters.isFinite
                     ? String(Int(progress.distanceFromRouteMeters.rounded())) : "unknown"
@@ -1360,7 +1580,7 @@ final class AppModel: ObservableObject {
             guard generation == navigationGeneration else { return }
             let code = Self.navigationErrorCode(for: error)
             navigationState = .failed(code)
-            errorMessage = "Navigation Failed (\(code)). Mở Debug log để xem từng bước."
+            errorMessage = Self.failureText(code)
             logNavigation("navigation.failed", "code=\(code) \(Self.navigationErrorDetail(for: error))")
         }
     }
@@ -1398,7 +1618,9 @@ final class AppModel: ObservableObject {
     private func bandDisplayChanged(from old: BandDisplaySettings) {
         guard bandDisplay != old else { return }
         if let data = try? JSONEncoder().encode(bandDisplay) { defaults.set(data, forKey: Self.bandDisplayKey) }
-        guard isNavigationRunning, showsRide else { return }
+        logNavigation("band.display", bandDisplay.summary)
+        updateFreeDriving()
+        guard isNavigationRunning || isFreeDriving, showsRide else { return }
         repeatGuidance()
         if bandDisplay.view != old.view || bandDisplay.mapTheme != old.mapTheme { applyMapSettings() }
     }
@@ -1424,6 +1646,7 @@ final class AppModel: ObservableObject {
         latestStatus = .navigating
         lastMapPosition = nil
         startupStatus = nil
+        corridorRetryAt = 0
         keeper = BandApplicationKeeper()
         if bandPage?.isHidden == true { keeper.left(now: uptime()) }
         heartbeatTask?.cancel()
@@ -1439,28 +1662,42 @@ final class AppModel: ObservableObject {
     private func follow(_ fix: SnapshotRefreshRequest, selection: GuidanceSelection?) {
         latestFix = fix
         latestFixAt = uptime()
-        ride.follow(route: fix.route, progress: fix.progress, selection: selection, metersPerSecond: fix.location.speed,
-            settings: bandDisplay, now: latestFixAt, secondsSince1970: Date().timeIntervalSince1970)
+        // A mast instead of satellites gives the same rough place again and again; that is no bike at a standstill.
+        let place = (0...25).contains(fix.location.horizontalAccuracy) ? fix.location.geoPoint : nil
+        let date = Date().timeIntervalSince1970
+        if fix.isFree {
+            ride.roam(at: place, metersPerSecond: fix.location.speed, settings: bandDisplay, now: latestFixAt, secondsSince1970: date)
+        } else {
+            ride.follow(route: fix.route, progress: fix.progress, selection: selection, location: place,
+                metersPerSecond: fix.location.speed, settings: bandDisplay, now: latestFixAt, secondsSince1970: date)
+            feed.follow(route: fix.route, progress: fix.progress, location: fix.location, bearingDegrees: fix.bearingDegrees)
+        }
+    }
+
+    /// Every change redraws the screens of the iPhone, and without a route there is no ride whose state could change.
+    private func setRideState(_ state: LiveNavigationState) {
+        if !isFreeDriving, navigationState != state { navigationState = state }
     }
 
     /// What has to happen without a new fix: the Band may have left the app, and the GPS may be silent.
     private func beat() {
         let now = uptime()
         // A Band that may turn its screen off also leaves the app by itself; opening it again would fight that.
-        if bandDisplay.reopensApplication, bandDisplay.keepsScreenOn, !isOpeningBandApplication, keeper.shouldOpen(now: now) {
+        if bandDisplay.reopensApplication, bandDisplay.keepsScreenOn, !isResting, !isOpeningBandApplication,
+           keeper.shouldOpen(now: now) {
             logNavigation("band.reopen", "reason=\(bandPage?.isHidden == true ? "left" : "silent")")
             Task { [session] in _ = try? await session.launchApplication() }
         }
         guard showsRide, updateTask == nil else { return }
         guard latestFix != nil else {
-            if let startupStatus { sendStartupStatus(startupStatus.text) }
+            if !isResting, let startupStatus { sendStartupStatus(startupStatus.text) }
             return
         }
         // The page takes the speed away after a few seconds without an update.
         guard now - lastGuidanceAt >= 2.5 else { return }
         if now - latestFixAt > 10, latestStatus == .navigating {
             latestStatus = .gpsLow
-            navigationState = .gpsLow
+            setRideState(.gpsLow)
         }
         repeatGuidance()
     }
@@ -1488,12 +1725,13 @@ final class AppModel: ObservableObject {
             repeatGuidance()
             if !sendsMap || mapIsLight { applyMapSettings() }
         }
+        updateFreeDriving()
     }
 
     /// The app on the Band started again: it has neither the picture nor what was on its way there.
     private func bandPageRestarted() {
         renderCoordinator.pageRestarted()
-        guard isNavigationRunning, automaticRunID == nil else { return }
+        guard isNavigationRunning || isFreeDriving, automaticRunID == nil else { return }
         logNavigation("band.page.restarted", "")
         if latestFix == nil, let reason = startupStatus?.text {
             startupStatus = nil
@@ -1504,7 +1742,8 @@ final class AppModel: ObservableObject {
         corridorCloseTask?.cancel()
         corridorCloseTask = nil
         invalidateCorridor(tellsBand: false)
-        corridorUnavailable = activeMeasurement?.mapMode == .full
+        corridorUnavailable = (isFreeDriving ? performanceMapMode : activeMeasurement?.mapMode) == .full
+        corridorRetryAt = 0
         activeSceneID = nil
         activeSnapshotConfiguration = nil
         activeSnapshotAnchor = nil
@@ -1515,6 +1754,7 @@ final class AppModel: ObservableObject {
 
     private func forgetBandPage() {
         bandPage = nil
+        hasAskedForPage = false
         lastConnectedAt = nil
         vibrationTestMessage = nil
     }
@@ -1545,6 +1785,129 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - Map and speed without a route (ADR 0028)
+
+    private static let freeStreet = "Không dẫn đường"
+    private static let freeZoom = 16.0
+    /// Stands in where a map needs a route. It is never drawn.
+    private static let noRoute = RoutePlan(points: [GeoPoint(latitude: 0, longitude: 0), GeoPoint(latitude: 0, longitude: 0.001)],
+                                           instructions: [], distanceMeters: 0)
+
+    private var mayDriveFreely: Bool {
+        bandDisplay.showsWithoutRoute && rpkState == .ready && !isNavigationRunning && activationTask == nil && automaticRunID == nil
+    }
+    /// Nobody has moved for ten minutes. The Band may then turn its screen off, and is not brought back to the app.
+    private var isResting: Bool { isFreeDriving && uptime() - freePlace.since > 600 }
+
+    /// Starts or ends the display without a route. Belongs after everything that decides about it.
+    private func updateFreeDriving(after pause: Duration = .zero) {
+        guard mayDriveFreely, bandPage?.showsRide != false else { endFreeDriving(tellsBand: true); return }
+        guard bandPage != nil else { askForPage(); return }
+        // iOS starts no GPS from the background.
+        guard !isFreeDriving, freeDrivingStart == nil, !isStartingNavigation, applicationState == "active" else { return }
+        // The last word of a ride may still be on its way, and wants to be read.
+        let last = updateTask, ended = stopDelivery
+        freeDrivingStart = Task { @MainActor [weak self] in
+            await last?.value
+            await ended?.value
+            do { try await Task.sleep(for: pause) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            freeDrivingStart = nil
+            guard mayDriveFreely, showsRide, !isStartingNavigation, applicationState == "active" else { return }
+            beginFreeDriving()
+        }
+    }
+
+    /// The page may have been open long before this connection, and then has not introduced itself.
+    private func askForPage() {
+        guard !hasAskedForPage else { return }
+        hasAskedForPage = true
+        Task { @MainActor [weak self, sender = routeCardSender] in
+            let answer = try? await sender.sendAwaitingAcknowledgement(topic: "nav.status",
+                body: ["status": .string("page"), "hello": .bool(true)])
+            if answer == nil { self?.hasAskedForPage = false }
+        }
+    }
+
+    private func beginFreeDriving() {
+        navigationGeneration += 1
+        snapshotRetryAfter = .distantPast
+        corridorUnavailable = performanceMapMode == .full
+        isFreeDriving = true
+        freeBearing = nil
+        freePlace = (nil, uptime())
+        let generation = navigationGeneration, key = loadVietmapKey(.tileMap) ?? ""
+        beginRide(generation: generation)
+        logNavigation("free.start", bandDisplay.summary)
+        navigationTask = Task { @MainActor [weak self] in await self?.runFreeDriving(tileMapKey: key, generation: generation) }
+    }
+
+    private func endFreeDriving(tellsBand: Bool) {
+        freeDrivingStart?.cancel()
+        freeDrivingStart = nil
+        guard isFreeDriving else { return }
+        logNavigation("free.stop", "")
+        if tellsBand { endRideOnBand() }
+        isFreeDriving = false
+        cancelNavigationWork()
+        clearFeed()
+        updateNavigationPrewarming()
+    }
+
+    private func runFreeDriving(tileMapKey: String, generation: Int) async {
+        if usesCPURenderer, !tileMapKey.isEmpty {
+            await snapshotRenderer.backgroundRenderer.prewarm(tileMapKey: tileMapKey, owner: generation)
+            guard generation == navigationGeneration, !Task.isCancelled else { return }
+        }
+        if locationClient.recentLocation() == nil { sendStartupStatus("locating") }
+        do {
+            for try await location in locationClient.locations() {
+                guard generation == navigationGeneration, !Task.isCancelled else { return }
+                roam(to: location, tileMapKey: tileMapKey)
+            }
+        } catch {
+            guard generation == navigationGeneration else { return }
+            logNavigation("free.failed", "code=\(Self.navigationErrorCode(for: error))")
+        }
+        guard generation == navigationGeneration, !Task.isCancelled else { return }
+        endFreeDriving(tellsBand: true)
+    }
+
+    private func roam(to location: CLLocation, tileMapKey: String) {
+        let point = location.geoPoint, isKnown = (0...25).contains(location.horizontalAccuracy)
+        if isKnown, freePlace.point.map({ Self.meters($0, point) > 30 }) ?? true { freePlace = (point, uptime()) }
+        let isMoving = isKnown && location.speed >= 1
+        if isMoving, freeBearing == nil, (0...360).contains(location.course) { freeBearing = location.course }
+        let held = freeBearing ?? 0
+        let bearing = guidanceBearingPolicy.update(
+            horizontalAccuracyMeters: location.horizontalAccuracy,
+            speedMetersPerSecond: location.speed,
+            courseDegrees: location.course,
+            routeBearingDegrees: held,
+            confirmedBearingDegrees: activeSnapshotConfiguration?.heading ?? held,
+            secondsSinceRefresh: lastSnapshotRefreshStartedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+        )
+        if bearing.source == .course { freeBearing = bearing.bearingDegrees }
+        let status: NavigationStatus = isKnown ? .navigating : .gpsLow
+        let fix = SnapshotRefreshRequest(route: Self.noRoute, progress: .free(at: point, status: status), location: location,
+            tileMapKey: tileMapKey, bearingDegrees: bearing.bearingDegrees, isFree: true)
+        follow(fix, selection: nil)
+        // The GPS of a standing rider wanders by a few metres.
+        let step = isMoving ? SnapshotRefreshPolicy.movementMeters : 5
+        let hasMapOfPlace = (activeSnapshotAnchor != nil || snapshotRefreshTask != nil) &&
+            lastMapPosition.map { Self.meters($0, point) < step } ?? false
+        if isKnown, !tileMapKey.isEmpty, bearing.shouldRefresh || !hasMapOfPlace {
+            scheduleRefresh(fix, reason: bearing.shouldRefresh ? "bearing" : "place")
+        }
+        sendNavigationUpdate(fix, status: status)
+    }
+
+    private static func ahead(of point: GeoPoint, bearingDegrees: Double, meters: Double) -> GeoPoint {
+        let angle = bearingDegrees * .pi / 180
+        return GeoPoint(latitude: point.latitude + meters * cos(angle) / 111_132,
+                        longitude: point.longitude + meters * sin(angle) / (111_320 * max(0.01, cos(point.latitude * .pi / 180))))
+    }
+
     private func resetUpdates() {
         updateOwner += 1
         updateTask?.cancel()
@@ -1567,6 +1930,8 @@ final class AppModel: ObservableObject {
         to destination: GeoPoint,
         serviceKey: String,
         heading: Int?,
+        vehicle: RouteVehicle,
+        picked: (route: RoutePlan, progress: RouteProgress?)?,
         generation: Int
     ) async throws -> RoutePlan {
         navigationState = .routing
@@ -1582,16 +1947,24 @@ final class AppModel: ObservableObject {
         if automaticFullFlow {
             route = NavigationReplay.fullFlowRoute
             performanceTrace.record("automatic.route", metrics: ["source": .string("synthetic-full-flow-v1")])
+        } else if let picked {
+            let routes = try await routeClient.routes(origin: location.geoPoint, destination: destination,
+                serviceKey: serviceKey, headingDegrees: heading, vehicle: vehicle)
+            guard let kept = RouteChoice.replacement(for: picked.route, after: picked.progress, among: routes) else {
+                throw VietmapRouteClient.Error.invalidResponse
+            }
+            route = kept
         } else {
-        route = try await routeClient.route(
-            origin: location.geoPoint,
-            destination: destination,
-            serviceKey: serviceKey,
-            headingDegrees: heading
-        )
+            route = try await routeClient.route(origin: location.geoPoint, destination: destination,
+                serviceKey: serviceKey, headingDegrees: heading, vehicle: vehicle)
         }
         try checkNavigationOwner(generation)
         routeRequestMilliseconds += max(0, Self.nowMilliseconds() - started)
+        adopt(route)
+        return route
+    }
+
+    private func adopt(_ route: RoutePlan) {
         navigationRouteDistanceMeters = Int(route.distanceMeters.rounded())
         navigationAlternativePathCount = route.alternativePathCount
         navigationInstructions = route.instructions
@@ -1602,7 +1975,6 @@ final class AppModel: ObservableObject {
         )
         performanceTrace.record("route.identity", metrics: ["routeHash": .string(PerformanceFixTracker.routeFingerprint(route.points)),
             "points": .number(Double(route.points.count)), "distanceM": .number(route.distanceMeters)])
-        return route
     }
 
     private func prepareSnapshot(
@@ -1657,7 +2029,7 @@ final class AppModel: ObservableObject {
         let preview = try RenderNavigationPreview(
             maneuver: instruction?.maneuver ?? .straight,
             distanceMeters: max(0, Int((selection?.distanceMeters ?? 0).rounded())),
-            street: instruction?.streetName ?? "",
+            street: request.isFree ? Self.freeStreet : instruction?.streetName ?? "",
             x: marker.x,
             y: marker.y,
             headingBucket: 0,
@@ -1677,7 +2049,7 @@ final class AppModel: ObservableObject {
         let snapshot = prepared.snapshot, asset = prepared.asset, encoded = prepared.encoded
         // Warm only the camera actually being transmitted. Speculative snapshots
         // must not invalidate the atlas backing the current corridor.
-        if usesCPURenderer, !corridorUnavailable, corridorPlane == nil, !automaticDraining,
+        if usesCPURenderer, mayOpenCorridor, corridorPlane == nil, !automaticDraining,
            let firstCell = (try? CorridorViewport(x: 0, y: 0))?.visibleCells.first {
             corridorWarmTask?.cancel()
             let renderer = snapshotRenderer.backgroundRenderer, source = mapRequest(request)
@@ -1689,7 +2061,7 @@ final class AppModel: ObservableObject {
         let location = request.location, progress = request.progress, bearingDegrees = request.bearingDegrees
         let snapshotStartedAt = prepared.startedAt
         let transferStartedAt = Date()
-        navigationState = .transferring
+        setRideState(.transferring)
         logNavigation("map.transfer.start", "session=\(generation) bytes=\(asset.byteCount)")
         await renderCoordinator.start(asset: asset, diagnostics: RouteCardRenderDiagnostics(
             gpsWaitMilliseconds: gpsWaitMilliseconds,
@@ -1717,7 +2089,7 @@ final class AppModel: ObservableObject {
         if lastMapFixAgeMilliseconds! >= 1_000 { latencyViolations += 1 }
         activeSnapshotConfiguration = snapshot.configuration
         activeSnapshotAnchor = progress.matchedLocation ?? location.geoPoint
-        navigationState = .navigating
+        setRideState(.navigating)
         logNavigation(
             "band.displayed",
             "scene=\(sceneID) status=\(navigationStateCode) bearing=\(Int(bearingDegrees.rounded())) " +
@@ -1864,7 +2236,7 @@ final class AppModel: ObservableObject {
                 if renderCoordinator.canRecoverWithoutReconnect && pendingSnapshotRefresh == nil {
                     pendingSnapshotRefresh = request
                 }
-                navigationState = .limitedMap
+                setRideState(.limitedMap)
                 sendNavigationUpdate(latestFix ?? request, status: .limitedMap)
                 logNavigation("map.refresh.failed", "code=\(Self.navigationErrorCode(for: error)) \(Self.navigationErrorDetail(for: error))")
             }
@@ -1873,6 +2245,14 @@ final class AppModel: ObservableObject {
 
     private func mapRequest(_ request: SnapshotRefreshRequest) -> VietmapSnapshotRequest {
         let route = request.route, progress = request.progress
+        if request.isFree {
+            let place = progress.matchedLocation ?? request.location.geoPoint
+            return VietmapSnapshotRequest(route: route, matchedPosition: place,
+                overlayGeometry: RouteOverlayGeometry(subdued: [], traveled: [], active: [], context: []),
+                headingDegrees: request.bearingDegrees,
+                nextManeuver: Self.ahead(of: place, bearingDegrees: request.bearingDegrees, meters: 300),
+                tileMapKey: request.tileMapKey, profile: .colors16Labels, zoomOverride: Self.freeZoom, isLight: request.isLight)
+        }
         let selection = GuidancePresentationPolicy.select(route: route, progress: progress,
             horizontalAccuracyMeters: request.location.horizontalAccuracy)
         let instruction = selection?.instruction ?? route.instructions.first { $0.interval.upperBound >= progress.pointIndex }
@@ -1913,8 +2293,10 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    private var mayOpenCorridor: Bool { !corridorUnavailable && uptime() >= corridorRetryAt }
+
     private func startCorridor(_ frame: PreparedSnapshot, generation: Int) async -> Bool {
-        guard !corridorUnavailable, let scene = activeSceneID else { return false }
+        guard mayOpenCorridor, let scene = activeSceneID else { return false }
         corridorPlane = frame.snapshot.configuration
         corridorRoute = frame.request.route
         corridorIsLight = frame.request.isLight
@@ -1924,11 +2306,12 @@ final class AppModel: ObservableObject {
             return false
         }
         let owner = corridorGeneration
-        let enabled = await corridorLink.open(scene: scene)
+        let enabled = await corridorLink.open(scene: scene, knowsCells: showsRide)
         guard generation == navigationGeneration, owner == corridorGeneration, !Task.isCancelled else { return false }
         let latest = corridorLatest ?? frame.request
         guard enabled else {
-            corridorUnavailable = true
+            // A page that draws the ride knows the moving map and was only busy. An older one may not know it at all.
+            if showsRide { corridorRetryAt = uptime() + 20 } else { corridorUnavailable = true }
             corridorLastReset = corridorLink.failure ?? "capability"
             invalidateCorridor()
             if latest.location.timestamp != frame.request.location.timestamp { pendingSnapshotRefresh = latest }
@@ -1999,6 +2382,8 @@ final class AppModel: ObservableObject {
                     if pendingCorridorCells != nil { continue updates }
                     try await sendCorridorCell(cell, request: request, progress: fix.progress, plane: plane, owner: owner, fixID: performanceFixes.identifier(fix.location.timestamp))
                 }
+                // Without a route there is no line whose colour changes behind the rider.
+                if fix.isFree { continue updates }
                 for cell in view.visibleCells where !missing.contains(cell) {
                     if pendingCorridorCells != nil { continue updates }
                     if routePixelsChanged(in: cell, progress: fix.progress, request: request, plane: plane) {
@@ -2254,6 +2639,12 @@ final class AppModel: ObservableObject {
         let safeMask = BandDisplaySafeMask.current
         let marker = Self.fixedNavigationMarker
         let destination = destinationPresentation(status: status, marker: marker, mask: safeMask)
+        var settings = bandDisplay
+        if fix.isFree {
+            // Without a picture the map view would only say that it is being loaded.
+            if activeSceneID == nil { settings.view = .text }
+            if isResting { settings.keepsScreenOn = false }
+        }
         updateSequence += 1
         guard let update = try? NavigationUpdate(
             scene: scene,
@@ -2263,19 +2654,17 @@ final class AppModel: ObservableObject {
             maneuver: status == .arrived ? .arrive : (instruction?.maneuver ?? .straight),
             headingBucket: 0,
             distanceMeters: max(0, Int((selection?.distanceMeters ?? 0).rounded())),
-            street: instruction?.streetName ?? "",
+            street: fix.isFree ? Self.freeStreet : instruction?.streetName ?? "",
             status: status,
             destinationMode: destination.mode,
             destinationX: destination.point.x,
             destinationY: destination.point.y,
             roundaboutExit: instruction?.roundaboutExit,
             roundaboutDirection: instruction?.roundaboutDirection,
-            hud: showsRide ? ride.hud(settings: bandDisplay, status: status, now: now) : nil
+            hud: showsRide ? ride.hud(settings: settings, status: status, now: now) : nil
         ) else { return }
         lastGuidanceAt = now
-        navigationManeuver = update.maneuver
-        navigationDistanceMeters = update.distanceMeters
-        navigationStreet = update.street
+        feed.sent(update)
         logNavigation(
             "nav.update",
             "maneuver=\(update.maneuver.rawValue) distanceM=\(update.distanceMeters) " +
@@ -2299,7 +2688,7 @@ final class AppModel: ObservableObject {
         mask: BandDisplaySafeMask,
         configuration suppliedConfiguration: VietmapSnapshotConfiguration? = nil
     ) -> (mode: DestinationPresentationMode, point: ScreenPoint) {
-        guard status != .arrived,
+        guard status != .arrived, !isFreeDriving,
               let destination = navigationDestination,
               let configuration = suppliedConfiguration ?? activeSnapshotConfiguration else {
             return (.hidden, ScreenPoint(x: 0, y: 0))
@@ -2326,6 +2715,7 @@ final class AppModel: ObservableObject {
 
     var navigationStartText: String { Self.fullCoordinate(navigationStart) }
     var liveLocationHealth: String { navigationReplay != nil ? "Vị trí mô phỏng trong app · GPS thiết bị tạm dừng" : locationClient.healthText }
+    var locationPermissionText: String { locationClient.permissionText }
     var navigationDestinationText: String { Self.fullCoordinate(navigationDestination) }
 
     var navigationStateCode: String {
@@ -2351,7 +2741,8 @@ final class AppModel: ObservableObject {
             routeDistanceMeters: navigationRouteDistanceMeters.map(Double.init),
             alternativePathCount: navigationAlternativePathCount,
             instructions: navigationInstructions,
-            entries: navigationDebugEntries,
+            entries: navigationDebugLog.entries,
+            previous: navigationDebugLog.previous,
             build: BlueBandProduct.versionAndBuild,
             runtime: [
                 "app": applicationState,
@@ -2360,6 +2751,7 @@ final class AppModel: ObservableObject {
                 "mapStreamLastReset": corridorLastReset,
                 "bandPage": bandPage.map(Self.summary) ?? "unknown",
                 "bandDisplay": bandDisplay.summary,
+                "freeDriving": String(isFreeDriving),
                 "location": locationClient.diagnostic,
                 "locationHealth": locationClient.healthText,
                 "mapLatency": "fixToDisplayMs=\(lastMapFixAgeMilliseconds.map(String.init) ?? "none") violations=\(latencyViolations)",
@@ -2377,20 +2769,22 @@ final class AppModel: ObservableObject {
         displayedFixTimestamp = nil
         latencyViolations = 0
         corridorLastReset = "none"
-        navigationDebugSequence = 0
-        navigationDebugEntries = []
+        navigationDebugLog.begin()
         navigationStart = nil
         navigationDestination = nil
         navigationRouteDistanceMeters = nil
         navigationAlternativePathCount = nil
         navigationInstructions = []
-        navigationManeuver = .straight
-        navigationDistanceMeters = 0
-        navigationStreet = ""
         routePreviewPNG = nil
         routePreviewTiles = nil
         errorMessage = nil
     }
+
+    /// What a map without a route writes again and again would push the last ride out of the log.
+    private static let routineStages: Set<String> = [
+        "nav.update", "map.refresh.scheduled", "map.render.start", "map.rendered", "map.transfer.start", "band.displayed",
+        "map.pipeline", "map.prepared.discard", "map.stream.open", "map.stream.reset", "map.stream.displayed", "map.cell.ready",
+    ]
 
     private func logNavigation(_ stage: String, _ detail: String) {
         var metrics: [String: JSONValue] = ["detail": .string(detail)]
@@ -2402,17 +2796,8 @@ final class AppModel: ObservableObject {
             }
         }
         performanceTrace.record(stage == "gps.fix" ? "gps.first" : stage, scene: activeSceneID, epoch: corridorLink.epoch, metrics: metrics)
-        navigationDebugSequence += 1
-        let entry = NavigationDebugEntry(
-            sequence: navigationDebugSequence,
-            elapsedMilliseconds: max(0, Self.nowMilliseconds() - navigationStartedMilliseconds),
-            stage: stage,
-            detail: detail
-        )
-        navigationDebugEntries.append(entry)
-        if navigationDebugEntries.count > 120 {
-            navigationDebugEntries.removeFirst(navigationDebugEntries.count - 120)
-        }
+        if isFreeDriving, Self.routineStages.contains(stage) { return }
+        navigationDebugLog.add(stage, detail, elapsedMilliseconds: max(0, Self.nowMilliseconds() - navigationStartedMilliseconds), date: Date())
     }
 
     private func drainUpdates(_ first: NavigationUpdate, owner: Int) async {
@@ -2426,6 +2811,7 @@ final class AppModel: ObservableObject {
                 let sentAt = ProcessInfo.processInfo.systemUptime
                 _ = try await routeCardSender.sendAwaitingAcknowledgement(topic: NavigationUpdate.topic, body: update.jsonBody())
                 try checkOwner()
+                feed.confirmed(update)
                 if let buzz = update.hud?.buzz { ride.delivered(buzz, now: uptime()) }
                 if automaticRunID != nil && update.status == .arrived { automaticArrivalAcknowledged = true }
                 performanceTrace.record("nav.delivery.ack", metrics: ["status": .string(update.status.rawValue)])
@@ -2460,12 +2846,18 @@ final class AppModel: ObservableObject {
         catch { errorMessage = "Không gửi được echo tới band." }
     }
 
+    private static let changedFingerprint = "Fingerprint RPK đã thay đổi"
+
     func clearEvents() { events = [] }
     func forgetBand() { bandStore.forget(); rememberedBand = nil }
+    /// Not during a ride: without the trusted app the stop could no longer reach the Band.
     func resetTrustedRPK() async {
+        guard !isNavigationRunning else { return }
+        endFreeDriving(tellsBand: true)
         do {
             try await trustedRPKStore.resetTrustedRPKFingerprint()
             rpkState = sessionState == .waitingForRpk ? .waiting : .locked
+            if errorMessage?.hasPrefix(Self.changedFingerprint) == true { errorMessage = nil }
         } catch { errorMessage = "Không reset được fingerprint RPK trong Keychain." }
     }
 
@@ -2482,6 +2874,7 @@ final class AppModel: ObservableObject {
     func consume(_ event: InterconnectEvent) {
         switch event {
         case .connected:
+            isLinkLost = false
             renderCoordinator.reconnected()
             rpkState = .ready
             sessionState = .applicationReady
@@ -2493,9 +2886,12 @@ final class AppModel: ObservableObject {
             // The only sign that a page without a number started again. It may ask a few times in a row.
             if bandPage?.id == nil, let previous, now - previous > 20 { bandPageRestarted() }
             updateNavigationPrewarming()
+            updateFreeDriving()
         case .disconnected:
             performanceTrace.record("band.connection.disconnected")
             rpkState = .locked
+            isLinkLost = true
+            endFreeDriving(tellsBand: false)
             renderCoordinator.disconnected()
             if automaticRunID != nil { failAutomaticLink("TEST_BAND_DISCONNECTED") }
             else { stopNavigation(reason: "band-disconnected") }
@@ -2517,19 +2913,19 @@ final class AppModel: ObservableObject {
         case let .failed(id):
             if let index = events.lastIndex(where: { $0.id == id }) { events[index].delivery = .failed }
         case .trustRejected:
-            rpkState = .failed("Fingerprint RPK đã thay đổi")
-            errorMessage = "Fingerprint RPK đã thay đổi. Chỉ reset trust nếu bạn vừa cài lại RPK tin cậy."
+            rpkState = .failed(Self.changedFingerprint)
+            errorMessage = Self.changedFingerprint + ". Nếu bạn vừa cài lại app trên vòng, hãy bấm “Đặt lại vân tay app” rồi kết nối lại."
         }
     }
 
-    private var destination: GeoPoint? {
+    var destination: GeoPoint? {
         guard let latitude = Double(destinationLatitudeInput), let longitude = Double(destinationLongitudeInput),
               (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
         return GeoPoint(latitude: latitude, longitude: longitude)
     }
 
     private func loadVietmapKeyHealth() {
-        do { hasTileMapKey = try vietmapKeyStore.load(.tileMap) != nil }
+        do { mapKey = try vietmapKeyStore.load(.tileMap) }
         catch { errorMessage = "Không đọc được cấu hình Vietmap trong Keychain." }
         do { hasServiceKey = try vietmapKeyStore.load(.service) != nil }
         catch { errorMessage = "Không đọc được cấu hình Vietmap trong Keychain." }
@@ -2550,9 +2946,25 @@ final class AppModel: ObservableObject {
              BandSessionError.timeout, BandSessionError.unreachable: "Band không phản hồi trong thời gian chờ."
         case BandBLEError.bluetoothUnavailable: "Bluetooth chưa sẵn sàng hoặc chưa được cấp quyền."
         case BandBLEError.serviceMissing, BandBLEError.characteristicMissing: "Thiết bị không có Xiaomi BLE V2 FE95/5E/5F."
-        case InterconnectSession.Error.fingerprintMismatch: "Fingerprint RPK đã thay đổi."
+        case InterconnectSession.Error.fingerprintMismatch: Self.changedFingerprint + "."
         default: "Kết nối thất bại. Hãy đóng Mi Fitness và thử lại."
         }
+    }
+
+    /// What the owner can do about it. The code in brackets leads to the lines of the log.
+    private static func failureText(_ code: String) -> String {
+        let text = switch code {
+        case "RPK_NOT_READY": "App trên vòng chưa sẵn sàng. Hãy kết nối và chờ tới khi thấy “Đã xác thực”"
+        case "CONFIG_MISSING": "Chưa có điểm đến hoặc chưa lưu Service/API key trong Cài đặt"
+        case "GPS_PERMISSION_DENIED": "App chưa được dùng vị trí. Hãy cho phép và bật Vị trí chính xác trong Cài đặt của iPhone"
+        case "GPS_UNAVAILABLE": "Chưa nhận được GPS. Hãy bật Dịch vụ vị trí, ra chỗ thoáng rồi thử lại"
+        case "ROUTE_HTTP_401", "ROUTE_HTTP_403": "Vietmap không nhận Service/API key này. Hãy kiểm tra lại trong Cài đặt"
+        case "ROUTE_HTTP_429": "Đã hết lượt gọi Vietmap. Hãy thử lại sau"
+        case _ where code.hasPrefix("ROUTE_"): "Vietmap chưa tìm được đường tới đây. Hãy thử lại hoặc chọn điểm khác"
+        case "NAVIGATION_ERROR": "Chưa kết nối được với Vietmap. Hãy kiểm tra mạng rồi thử lại"
+        default: "Không dẫn đường được"
+        }
+        return "\(text) (\(code))."
     }
 
     private static func navigationErrorCode(for error: Swift.Error) -> String {
@@ -2630,6 +3042,6 @@ final class AppModel: ObservableObject {
 
 }
 
-private extension CLLocation {
+extension CLLocation {
     var geoPoint: GeoPoint { GeoPoint(latitude: coordinate.latitude, longitude: coordinate.longitude) }
 }

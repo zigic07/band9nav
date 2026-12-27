@@ -6,7 +6,11 @@ import BlueBandMapCore
 // Suggestions come from Vietmap Autocomplete v4; the chosen one is resolved by Place v4.
 struct PlaceSearchView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var router: AppRouter
     @Environment(\.dismiss) private var dismiss
+    /// A draft: half of a number is not a destination.
+    @State private var coordinates = ""
+    @State private var coordinatesAreWrong = false
 
     var body: some View {
         NavigationStack {
@@ -14,12 +18,13 @@ struct PlaceSearchView: View {
                 if let message = model.placeSearchMessage {
                     Section {
                         Text(message).font(.callout).foregroundStyle(.secondary)
+                        if message.contains("API key") { Button("Mở khóa Vietmap") { router.open(.vietmapKeys) } }
                     }
                 }
                 Section {
                     ForEach(model.placeSuggestions) { suggestion in
                         Button {
-                            Task { if await model.selectPlace(suggestion) { dismiss() } }
+                            Task { if await model.selectPlace(suggestion) { showRoutes() } }
                         } label: {
                             suggestionRow(suggestion)
                         }
@@ -32,6 +37,21 @@ struct PlaceSearchView: View {
                     }
                 } footer: {
                     Text("Kết quả từ Vietmap, ưu tiên nơi gần bạn khi đã có GPS. Chạm một kết quả để đặt làm điểm đến.")
+                }
+                Section {
+                    TextField("Ví dụ 10.7725, 106.6980", text: $coordinates)
+                        .keyboardType(.numbersAndPunctuation)
+                        .accessibilityIdentifier("destination.coordinates")
+                    Button("Đặt làm điểm đến") {
+                        coordinatesAreWrong = !model.setDestination(coordinates: coordinates)
+                        if !coordinatesAreWrong { showRoutes() }
+                    }
+                    .disabled(coordinates.isEmpty)
+                    if coordinatesAreWrong { Text("Tọa độ không hợp lệ.").font(.footnote).foregroundStyle(.red) }
+                } header: {
+                    Text("Nhập tọa độ")
+                } footer: {
+                    Text("Vĩ độ trước, kinh độ sau, như khi sao chép từ một app bản đồ khác.")
                 }
             }
             .navigationTitle("Tìm điểm đến")
@@ -51,6 +71,12 @@ struct PlaceSearchView: View {
             .onAppear { model.placeSearchActive(true) }
             .onDisappear { model.placeSearchActive(false) }
         }
+    }
+
+    private func showRoutes() {
+        dismiss()
+        router.tab = .navigate
+        model.findRoutes()
     }
 
     private func suggestionRow(_ suggestion: PlaceSuggestion) -> some View {

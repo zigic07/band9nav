@@ -1,6 +1,8 @@
 # 0027 The Band stays lit and shows speed, limit and warnings (Band 9 fork)
 
-Status: implemented in iOS 0.6.0 (50) and RPK versionCode 47, hardware acceptance pending.
+Status: implemented in iOS 0.6.0 (50) and RPK versionCode 47, hardware acceptance pending. Amended by [ADR 0028](0028-band-display-without-a-route.md) and [ADR 0029](0029-interactive-map-and-route-choice.md).
+
+First hardware result, 2026-12-26: version 47 opened on the Band after one "Kích hoạt app trên vòng", showed the map and vibrated. The rides were shorter than 3 minutes and the Band's own display time was about 30 minutes, so they do not show whether the page keeps the screen lit.
 
 ## Context
 
@@ -16,7 +18,7 @@ The messages are in [Band display v1](../protocol/band-display-v1.md).
 
 ### Screen
 
-The page calls `system.brightness.setKeepScreenOn` from its start on, repeats the call every minute and gives the screen back when its time is over. Guidance gives it 5 minutes each time, so a lost iPhone cannot keep the Band lit for ever. "Giữ sáng khi dẫn đường" turns it off for guidance.
+The page calls `system.brightness.setKeepScreenOn` from its start on, repeats the call every minute and gives the screen back when its time is over. Guidance gives it 5 minutes each time, so a lost iPhone cannot keep the Band lit for ever. "Màn hình vòng luôn sáng" turns it off for guidance.
 
 ### Opening the app again
 
@@ -29,9 +31,11 @@ The answer to 20/6 needs the trusted fingerprint, and the Keychain item cannot b
 ### Speed and warnings
 
 - The speed comes from the GPS, plus a correction that the owner sets and that applies only while moving. It is `--` when there has been no fix for 5 s, and the page itself takes it away after 8 s without an update. The location client reports every fix instead of one per metre, or the Band would show the last speed while the rider stands still. A picture is not sent again for the same place.
-- The limit is the owner's own, 50 km/h by default. The app does not know the limit of the road, so the ring around it is grey, not red like a traffic sign.
+- The limit is the owner's own, 50 km/h by default. The app does not know the limit of the road, so build 50 drew a grey ring around it, not a red one like a traffic sign. From build 51 on the ring is red, as the owner asked, and the settings say that the number is their own.
+- iOS gives a bike that stands no speed at all. From build 51 on a phone that stays within 8 m for 5 s shows 0, and one fix without a speed no longer blanks the number.
 - The speed turns red at limit plus tolerance (5 km/h by default) and blue again more than 2 km/h below that, so with 50 and 5 it is red from 55 and blue from 52. After 3 s above it the Band vibrates three times, once per excess and at most every 30 s.
 - The Band vibrates twice at 200 m before a turn, or at the distance the owner sets. A new route to the same turn does not repeat it.
+- A turn is known by its number among the instructions. The provider sometimes gives several of them the same place on the line; build 50 took two such turns for one and did not announce the second.
 - An instruction that only names another street ahead is no turn. Screen and vibration skip it and give the distance to the next real one.
 - The iPhone repeats a vibration until the Band has acknowledged it, for 10 s at most. Later it would no longer belong to what happens on the road. A speed warning waits while the one for a turn is on its way.
 
@@ -53,7 +57,7 @@ A new route is asked for only 20 m from where the last one began. Otherwise a ri
 
 ### Map
 
-The owner chooses a dark map, a light one, or light from 6 to 18 h. The first trial starts with the dark one, which needs less power. The text view covers the map, so no pictures are sent then. The colours of the light map are chosen so that all 16 survive the rounding of the encoder.
+The owner chooses a dark map, a light one, or light from 6 to 18 h. The first trial started with the dark one, which needs less power; from build 51 on the light one is the default. The text view covers the map, so no pictures are sent then. The colours of the light map are chosen so that all 16 survive the rounding of the encoder.
 
 The arrow to a destination outside the map keeps its direction but stays clear of clock, signs, marker and panel. A street name that is too long loses "Đường" (street) first, then gets smaller letters, and ends in dots only when it still does not fit.
 
@@ -78,8 +82,8 @@ Version 46 stays usable with iOS 0.6.0 (50) in its old layout.
 Use iOS 0.6.0 (50) and RPK 47. Note the battery of the Band before and after.
 
 1. Connect. The Band opens BlueBandMap and shows "CHỜ LỆNH TỪ IPHONE…" within about 3 s.
-2. Tap both "Rung thử" buttons under "Cấu hình". The Band vibrates twice, then three times.
-3. Start navigation outdoors and leave the Band alone for 5 minutes. The screen stays lit, the clock goes on and the speed is 0. Indoors the speed may be "--", or the Band only says that GPS is weak.
+2. Tap both buttons under "Rung thử" on the tab "Đồng hồ". The Band vibrates twice, then three times.
+3. Set the display time of the Band itself to something short, such as 10 s. Start navigation outdoors and leave the Band alone for 5 minutes. The screen stays lit, the clock goes on and the speed is 0. Indoors the speed may be "--", or the Band only says that GPS is weak.
 4. Set the limit to 5 km/h and the tolerance to 0, and walk. The speed turns red, and after 3 s the Band vibrates three times, once. Below 3 km/h it turns blue.
 5. Walk or ride towards a turn. The Band vibrates twice at the chosen distance, once per turn. Note also whether it announces both of two turns within 25 m.
 6. Leave the app on the Band. It opens again within about 15 s, with guidance at once and the map later. Leave it again within a minute: it stays closed.

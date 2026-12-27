@@ -59,13 +59,15 @@ public final class CorridorLink {
         if let old { _ = try? await send("map.stream.close", ["epoch": .string(old)]) }
     }
 
-    public func open(scene: String) async -> Bool {
+    /// - Parameter knowsCells: False for a page that may be too old for the moving map. It is asked only once,
+    ///   because the next picture waits for the answer.
+    public func open(scene: String, knowsCells: Bool = true) async -> Bool {
         await close()
         guard RenderProtocol.isValidIdentifier(scene), !Task.isCancelled else { return false }
         let owned = "c-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
         epoch = owned; self.scene = scene
         do {
-            for _ in 1...Self.openings {
+            for _ in 1...(knowsCells ? Self.openings : 1) {
                 _ = try await send("map.stream.open", ["epoch": .string(owned), "scene": .string(scene), "version": .number(1)])
                 if await wait(epoch: owned, duration: min(timeout, .milliseconds(750)), until: { self.ready }) { return true }
                 guard epoch == owned, !Task.isCancelled else { return false }

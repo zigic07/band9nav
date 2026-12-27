@@ -490,14 +490,7 @@ final class VietmapSnapshotRenderer: NSObject, MGLMapSnapshotterDelegate {
     func mapSnapshotter(_ snapshotter: MGLMapSnapshotter, didFinishLoading style: MGLStyle) {
         guard snapshotter === self.snapshotter, let configuration else { return }
         for layer in style.layers.reversed() {
-            let type: String
-            switch layer {
-            case is MGLBackgroundStyleLayer: type = "background"
-            case is MGLFillStyleLayer: type = "fill"
-            case is MGLLineStyleLayer: type = "line"
-            case is MGLSymbolStyleLayer: type = "symbol"
-            default: type = "other"
-            }
+            let type = VietmapStylePainter.type(of: layer)
             guard VietmapStyleLayerPolicy.keeps(
                 id: layer.identifier,
                 type: type,
@@ -507,20 +500,10 @@ final class VietmapSnapshotRenderer: NSObject, MGLMapSnapshotterDelegate {
                 style.removeLayer(layer)
                 continue
             }
-            let color = NSExpression(forConstantValue: VietmapMapPaint.color(id: layer.identifier, type: type, isLight: isLight))
-            if let layer = layer as? MGLBackgroundStyleLayer { layer.backgroundColor = color }
-            if let layer = layer as? MGLFillStyleLayer {
-                layer.fillColor = color
-                layer.fillOutlineColor = color
-            }
-            if let layer = layer as? MGLLineStyleLayer { layer.lineColor = color }
-            if let layer = layer as? MGLSymbolStyleLayer {
-                layer.textColor = color
-                layer.textHaloColor = NSExpression(forConstantValue: VietmapMapPaint.halo(isLight: isLight))
-                if VietmapStyleLayerPolicy.isRoadLabel(id: layer.identifier) {
-                    layer.textFontSize = NSExpression(forConstantValue: VietmapRoadLabelStyle.textSize)
-                    layer.textHaloWidth = NSExpression(forConstantValue: VietmapRoadLabelStyle.haloWidth)
-                }
+            VietmapStylePainter.paint(layer, isLight: isLight)
+            if let layer = layer as? MGLSymbolStyleLayer, VietmapStyleLayerPolicy.isRoadLabel(id: layer.identifier) {
+                layer.textFontSize = NSExpression(forConstantValue: VietmapRoadLabelStyle.textSize)
+                layer.textHaloWidth = NSExpression(forConstantValue: VietmapRoadLabelStyle.haloWidth)
             }
             if type == "fill" { retainedFillLayers += 1 }
             if type == "line" { retainedLineLayers += 1 }

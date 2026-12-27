@@ -1,5 +1,24 @@
 # Changelog
 
+## Band 9 fork: iOS 0.6.0 (51) - 2026-12-27
+
+RPK 47 opened on a real Band 9 on 26 December, showed the map and vibrated. The owner then asked for the arrangement of their other navigation app, with a map on the iPhone. This build changes only the iPhone app; the Band keeps RPK 47. Not yet tried on hardware.
+
+- Three tabs instead of one long page: "Đồng hồ" (link, picture of the Band, display settings), "Dẫn đường" (map, search, routes, ride) and "Cài đặt" (vehicle, limit, turns, keys, help, logs). Every tab can stop a ride.
+- A large map to move and zoom. It follows the rider and turns with the ride (ADR 0029).
+- Up to three routes to choose from, with distance and time, for a motorcycle or a car. After a missed turn the new route stays near the picked one.
+- "Đồng hồ" draws what the Band shows, from the guidance and the map that the Band has acknowledged. During a ride the app says when the Band shows the text view, and one tap brings the map back.
+- "HUD khi không dẫn đường": map, speed and limit on the Band without a destination, off by default (ADR 0028).
+- The Band's map is light by default and the limit has a red ring. Settings saved by an earlier build get the map view and the light map once; a later choice stays.
+- Coordinates can be typed or pasted where a place is searched.
+- Fix: in the first ride of 26 December the Band had one still picture until the end. Its page was clearing old files when the app asked for the moving map, and the app never asked again. It now asks up to four times, and tries again 20 s later.
+- Fix: of two turns that the provider places at the same point of the route, the Band announced only the first.
+- Fix: at a standstill the speed changed between a number and `--`, because iOS then gives no speed. It is 0 now.
+- The exported log has clock times and keeps the ride before the last one.
+- "iOS checks" draws every screen on a simulator and keeps the pictures with its artifacts. It also checks the large map with the real library and a style from a file.
+- Name the map library and its licences in `THIRD_PARTY_NOTICES.md` and on the page "Phiên bản".
+- Bump iOS to `0.6.0 (51)`. RPK stays at `0.7.0 (47)`, and Xiaomi wire bytes are unchanged.
+
 ## Band 9 fork: iOS 0.6.0 (50) and RPK 0.7.0 (47) - 2026-12-26
 
 RPK 46 recognised the phone and showed the map on a real Band 9, but the Band went back to its watch face. These two keep the screen lit and add the speed display and warnings that the owner asked for (ADR 0027). Not yet tried on hardware.

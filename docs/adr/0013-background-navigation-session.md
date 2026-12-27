@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-09-02
+- Amended: 2026-12-27. The display without a route, which the user turns on, uses the same session; see [ADR 0028](0028-band-display-without-a-route.md).
 
 ## Decision
 

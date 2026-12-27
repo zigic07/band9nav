@@ -4,6 +4,7 @@
 **Date:** 2026-08-31
 **Scope:** Foreground motorcycle navigation on iPhone and Xiaomi Smart Band 10
 **Amended:** 2026-12-25. The library of the same revision is fetched with git into the local package `apps/ios/Packages/VietMap`; see [macOS options](../development/macos-options.md).
+**Amended:** 2026-12-27. The iPhone has a map that can be moved and zoomed, see [ADR 0029](0029-interactive-map-and-route-choice.md). On the Band both remain deferred.
 
 ## Decision
 

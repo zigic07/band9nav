@@ -24,7 +24,7 @@ Test with the supported matrix only: one iPhone running iOS 17 or later, one Xia
 
 ## Band 9 fork
 
-Device: Xiaomi Smart Band 9, firmware 2.3.98, paired with an iPhone. Mi Fitness, AstroBox and G Navigation stay closed. The cases are described in [ADR 0024](../adr/0024-phone-launches-band-app.md#hardware-acceptance-cases), [ADR 0025](../adr/0025-android-visit-before-launch.md#hardware-acceptance-cases), [ADR 0026](../adr/0026-band-page-recognises-the-phone.md#hardware-acceptance-cases) and [ADR 0027](../adr/0027-band-display-and-lit-screen.md#hardware-acceptance-cases).
+Device: Xiaomi Smart Band 9, firmware 2.3.98, paired with an iPhone. Mi Fitness, AstroBox and G Navigation stay closed. The cases are described in [ADR 0024](../adr/0024-phone-launches-band-app.md#hardware-acceptance-cases), [ADR 0025](../adr/0025-android-visit-before-launch.md#hardware-acceptance-cases), [ADR 0026](../adr/0026-band-page-recognises-the-phone.md#hardware-acceptance-cases), [ADR 0027](../adr/0027-band-display-and-lit-screen.md#hardware-acceptance-cases), [ADR 0028](../adr/0028-band-display-without-a-route.md#hardware-acceptance-cases) and [ADR 0029](../adr/0029-interactive-map-and-route-choice.md#hardware-acceptance-cases).
 
 | Case | Expected result with iOS 0.6.0 (47) or later | Result |
 |---|---|---|
@@ -41,7 +41,9 @@ Device: Xiaomi Smart Band 9, firmware 2.3.98, paired with an iPhone. Mi Fitness,
 | 0026-2 Start navigation | The map appears; the log has `rx 20/9` | Partly. The owner reported on 2026-12-25 that the map appeared and that the Band later returned to its watch face; no log |
 | 0026-3 Disconnect and connect with the app open | The page connects again by itself | Not run |
 | 0026-4 Band out of range and back | The page connects again by itself | Not run |
-| 0027-1 to 0027-12 with iOS 0.6.0 (49) and RPK 47 | As described there | Not run |
+| 0027-1 to 0027-12 with iOS 0.6.0 (50) and RPK 47 | As described there | Partly. On 2026-12-26 the page opened after one activation, showed the map and vibrated. Both rides were shorter than 3 minutes, and the Band's own display time was about 30 minutes, so the lit screen is not proven |
+| 0028-1 to 0028-5 with iOS 0.6.0 (51) and RPK 47 | As described there | Not run |
+| 0029-1 to 0029-7 with iOS 0.6.0 (51) and RPK 47 | As described there | Not run |
 
 ## Map/navigation POC acceptance protocol
 

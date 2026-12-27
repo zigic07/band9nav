@@ -29,11 +29,14 @@ public struct NavigationDebugLog: Sendable {
     public private(set) var previous: [NavigationDebugEntry] = []
     private var sequence = 0
     private var frequentCount = 0
+    private var hasRide = false
 
     public init() {}
 
+    /// A start that was refused is no ride and does not push out the one before it.
     public mutating func begin() {
-        if !entries.isEmpty { previous = entries }
+        if hasRide { previous = entries }
+        hasRide = false
         entries = []
         sequence = 0
         frequentCount = 0
@@ -41,6 +44,7 @@ public struct NavigationDebugLog: Sendable {
 
     public mutating func add(_ stage: String, _ detail: String, elapsedMilliseconds: Int, date: Date) {
         sequence += 1
+        if stage == "navigation.start" { hasRide = true }
         entries.append(NavigationDebugEntry(sequence: sequence, elapsedMilliseconds: elapsedMilliseconds,
                                             stage: stage, detail: detail, date: date))
         let isFrequent = Self.frequent.contains(stage)

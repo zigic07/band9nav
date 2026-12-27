@@ -13,6 +13,16 @@ public enum GuidanceText {
         }
     }
 
+    /// "150 m, rẽ phải", for a single line.
+    public static func summary(_ update: NavigationUpdate) -> String {
+        guard update.status != .arrived else { return "Đã đến nơi" }
+        let words = action(update.maneuver, roundaboutExit: update.roundaboutExit)
+        return "\(distance(update)), \(words.prefix(1).lowercased())\(words.dropFirst())"
+    }
+
+    /// As the Band writes it.
+    public static func distance(_ update: NavigationUpdate) -> String { BandFace.distance(update.distanceMeters) }
+
     /// "vào Lê Lợi", or nothing where the provider gives no street.
     public static func street(_ name: String, after maneuver: NavigationManeuver) -> String {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)

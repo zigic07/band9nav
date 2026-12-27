@@ -26,6 +26,17 @@ final class ForegroundLocationClientTests: XCTestCase {
         XCTAssertFalse(manager.updating, "a health probe without a navigation owner cannot start GPS")
     }
 
+    func testThePermissionIsNamedForTheSettings() {
+        let manager = TestLocationManager(), client = makeClient(manager)
+        XCTAssertEqual(client.permissionText, "Khi dùng app")
+        manager.precision = .reducedAccuracy
+        XCTAssertEqual(client.permissionText, "Chỉ gần đúng")
+        manager.authorization = .notDetermined
+        XCTAssertEqual(client.permissionText, "Chưa hỏi")
+        manager.authorization = .denied
+        XCTAssertEqual(client.permissionText, "Chưa cho phép")
+    }
+
     func testTemporaryGPSFailureStillDeliversTheNextFix() async throws {
         let manager = TestLocationManager()
         let client = makeClient(manager)

@@ -123,23 +123,34 @@ final class NavigationDebugTests: XCTestCase {
     func testTheRideBeforeThisOneStaysInTheExport() {
         var log = NavigationDebugLog()
         log.begin()
-        log.add("navigation.request", "ride=1", elapsedMilliseconds: 0, date: Date())
+        log.add("navigation.start", "ride=1", elapsedMilliseconds: 0, date: Date())
         log.begin()
         XCTAssertTrue(log.entries.isEmpty)
         XCTAssertEqual(log.previous.map(\.detail), ["ride=1"])
-        log.add("navigation.request", "ride=2", elapsedMilliseconds: 0, date: Date())
+        log.add("navigation.start", "ride=2", elapsedMilliseconds: 0, date: Date())
         let output = NavigationDebugFormatter.export(
             state: "navigating", start: nil, destination: nil, routeDistanceMeters: nil,
             alternativePathCount: nil, instructions: [], entries: log.entries, previous: log.previous
         )
         let parts = output.components(separatedBy: "previousRide:\n")
         XCTAssertEqual(parts.count, 2, output)
-        XCTAssertTrue(parts[0].contains("navigation.request ride=2"))
-        XCTAssertTrue(parts[1].contains("navigation.request ride=1"))
+        XCTAssertTrue(parts[0].contains("navigation.start ride=2"))
+        XCTAssertTrue(parts[1].contains("navigation.start ride=1"))
 
         log.begin()
+        log.add("navigation.rejected", "reason=RPK_NOT_READY", elapsedMilliseconds: 0, date: Date())
         log.begin()
-        XCTAssertEqual(log.previous.map(\.detail), ["ride=2"], "A start that wrote nothing does not push out a real ride")
+        log.begin()
+        XCTAssertEqual(log.previous.map(\.detail), ["ride=2"], "A start that was refused does not push out a real ride")
+    }
+
+    func testAVeryLongRideIsStillARide() {
+        var log = NavigationDebugLog()
+        log.begin()
+        log.add("navigation.start", "", elapsedMilliseconds: 0, date: Date())
+        for number in 1...1_000 { log.add("band.page", "\(number)", elapsedMilliseconds: number, date: Date()) }
+        log.begin()
+        XCTAssertEqual(log.previous.last?.detail, "1000", "although its first line is long gone")
     }
 
     func testAnEventWithADateShowsTheClock() throws {

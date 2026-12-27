@@ -219,6 +219,17 @@ final class ForegroundLocationClient: NSObject, CLLocationManagerDelegate {
             manager.authorizationStatus == .restricted || manager.accuracyAuthorization == .reducedAccuracy
     }
 
+    /// In a few words, for the list of settings.
+    var permissionText: String {
+        if servicesAvailable == false { return "Đang tắt" }
+        return switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.accuracyAuthorization == .reducedAccuracy ? "Chỉ gần đúng" : "Khi dùng app"
+        case .notDetermined: "Chưa hỏi"
+        default: "Chưa cho phép"
+        }
+    }
+
     var healthText: String {
         if servicesAvailable == false { return "Dịch vụ vị trí đang tắt. Mở Cài đặt để bật." }
         switch manager.authorizationStatus {

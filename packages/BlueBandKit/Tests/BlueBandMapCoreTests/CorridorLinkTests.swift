@@ -39,6 +39,9 @@ final class CorridorLinkTests: XCTestCase {
         XCTAssertFalse(enabled)
         XCTAssertEqual(peer.messages.filter { $0.topic == "map.stream.open" }.count, 4)
         XCTAssertTrue(link.diagnostic.contains("failure=unsupportedOrTimeout"))
+        let isKnownNow = await link.open(scene: "scene-2", knowsCells: false)
+        XCTAssertFalse(isKnownNow)
+        XCTAssertEqual(peer.messages.filter { $0.topic == "map.stream.open" }.count, 5, "An old page must not hold up the next picture")
     }
 
     func testAnOpeningIsNotRepeatedForASceneThatIsGone() async {

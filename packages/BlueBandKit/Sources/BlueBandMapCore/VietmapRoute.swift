@@ -9,6 +9,20 @@ public struct GeoPoint: Equatable, Codable, Sendable {
         self.longitude = longitude
     }
 
+    /// "10.7725, 106.698" as map apps copy it. With decimal commas a space or a semicolon parts the two numbers.
+    public init?(text: String) {
+        let text = text.trimmingCharacters(in: CharacterSet(charactersIn: "() \t\r\n"))
+        var parts = text.split(separator: ";").map(String.init)
+        if parts.count == 1 { parts = text.split(whereSeparator: \.isWhitespace).map(String.init) }
+        if parts.count == 1 { parts = text.split(separator: ",").map(String.init) }
+        let numbers = parts.compactMap { part in
+            Double(part.trimmingCharacters(in: CharacterSet(charactersIn: ", ")).replacingOccurrences(of: ",", with: "."))
+        }
+        guard parts.count == 2, numbers.count == 2 else { return nil }
+        self.init(latitude: numbers[0], longitude: numbers[1])
+        guard isValid else { return nil }
+    }
+
     var isValid: Bool {
         latitude.isFinite && longitude.isFinite && (-90...90).contains(latitude) && (-180...180).contains(longitude)
     }

@@ -15,9 +15,25 @@ final class RouteChoiceTests: XCTestCase {
         ] : [], distanceMeters: meters ?? length)
     }
 
+    private func distance(from place: GeoPoint, to route: RoutePlan) -> Double {
+        zip(route.points, route.points.dropFirst())
+            .map { RouteProgressTracker.distanceToSegment(place, $0, $1, from: 0).distance }.min() ?? .infinity
+    }
+
     /// Straight on along the avenue, or one block to the east.
     private var avenue: RoutePlan { route([(0, 0), (0, 2_000)]) }
     private var detour: RoutePlan { route([(0, 0), (400, 0), (400, 2_000), (0, 2_000)]) }
+
+    // MARK: - Coordinates as text
+
+    func testCoordinatesAreReadAsMapAppsCopyThem() {
+        for text in ["10.5, 106.25", "10.5,106.25", " (10.5, 106.25)\n", "10.5 106.25", "10,5; 106,25", "10,5 106,25", "10,5, 106,25"] {
+            XCTAssertEqual(GeoPoint(text: text), GeoPoint(latitude: 10.5, longitude: 106.25), text)
+        }
+        for text in ["", "10.5", "91, 106", "10, 181", "Chợ Bến Thành, Quận 1", "10.5, 106.25, 7", "nan, 106", "10,5"] {
+            if text == "10,5" { XCTAssertEqual(GeoPoint(text: text), GeoPoint(latitude: 10, longitude: 5)) } else { XCTAssertNil(GeoPoint(text: text), text) }
+        }
+    }
 
     // MARK: - The list
 
@@ -49,6 +65,24 @@ final class RouteChoiceTests: XCTestCase {
         let offer = try offer(picked: 0)
         XCTAssertEqual(offer.picked, detour)
         XCTAssertNil(offer.refusal(destination: place(0, 2_000), vehicle: .motorcycle, location: place(0, 39), metersPerSecond: 0, courseDegrees: -1, now: 399))
+    }
+
+    /// Where the time of a route is written on the map.
+    func testTheTimeIsWrittenWhereARouteIsAloneOnItsRoad() throws {
+        let first = route([(0, 0), (0, 500), (0, 2_000), (0, 3_000)]), second = route([(0, 0), (0, 500), (600, 500), (600, 2_500), (0, 2_500), (0, 3_000)])
+        let offer = try XCTUnwrap(RouteOffer(routes: [first, second], origin: place(0, 0), destination: place(0, 3_000),
+                                             vehicle: .motorcycle, loadedAt: 0))
+        XCTAssertEqual(offer.labelPlaces.count, 2)
+        for (index, label) in offer.labelPlaces.enumerated() {
+            let own = distance(from: label, to: offer.routes[index]), other = distance(from: label, to: offer.routes[1 - index])
+            XCTAssertLessThan(own, 2, "on its own road")
+            XCTAssertGreaterThan(other, 500, "and far from the other one")
+        }
+    }
+
+    func testTheTimeOfASingleRouteIsWrittenInItsMiddle() throws {
+        let offer = try XCTUnwrap(RouteOffer(routes: [avenue], origin: place(0, 0), destination: place(0, 2_000), vehicle: .car, loadedAt: 0))
+        XCTAssertLessThan(GuidancePresentationPolicy.meters(offer.labelPlaces[0], place(0, 1_000)), 40)
     }
 
     func testAnOfferForAnotherRideIsNotUsed() throws {

@@ -40,6 +40,24 @@ public enum RouteChoice {
         return best.route
     }
 
+    /// For each route the place where it is the furthest from all others, neither near the start nor near the end.
+    static func labelPlaces(_ routes: [RoutePlan]) -> [GeoPoint] {
+        let ways = routes.map { samples(of: $0, after: nil) }
+        return routes.indices.compactMap { index in
+            let way = ways[index], middle = way.count / 2
+            guard way.indices.contains(middle) else { return routes[index].points.first }
+            let others = ways.indices.filter { $0 != index }.flatMap { ways[$0] }
+            let inner = way.indices.filter { abs($0 - middle) * 20 <= way.count * 7 }.sorted { abs($0 - middle) < abs($1 - middle) }
+            var best = middle, room = 0.0
+            for candidate in inner {
+                let distance = others.map { GuidancePresentationPolicy.meters(way[candidate], $0) }.min() ?? 0
+                // The one nearer to the middle wins, unless the other is clearly better.
+                if distance > room + 1 { best = candidate; room = distance }
+            }
+            return way[best]
+        }
+    }
+
     private static func share(of places: [GeoPoint], on route: RoutePlan) -> Double {
         guard !places.isEmpty else { return 0 }
         let near = places.filter { place in
@@ -83,6 +101,8 @@ public struct RouteOffer: Equatable, Sendable {
     public let origin: GeoPoint
     public let destination: GeoPoint
     public let vehicle: RouteVehicle
+    /// Where the map writes the travel time of each route.
+    public let labelPlaces: [GeoPoint]
     public private(set) var pickedIndex: Int
     private let loadedAt: Double
 
@@ -96,6 +116,7 @@ public struct RouteOffer: Equatable, Sendable {
         self.destination = destination
         self.vehicle = vehicle
         self.loadedAt = loadedAt
+        labelPlaces = RouteChoice.labelPlaces(routes)
         pickedIndex = shortest
     }
 

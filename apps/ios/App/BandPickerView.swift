@@ -36,9 +36,10 @@ struct BandPickerView: View {
                         Button("Quét lại") { Task { await model.scan() } }
                             .disabled(isSelecting || model.sessionState != .idle)
                         Spacer()
-                        Button("Dừng") { Task { await model.stopScan() } }
+                        Button("Dừng quét") { Task { await model.stopScan() } }
                             .disabled(isSelecting || model.sessionState != .scanning)
                     }
+                    .buttonStyle(.borderless)
                     Button("Đóng") {
                         Task {
                             if model.sessionState == .scanning { await model.stopScan() }

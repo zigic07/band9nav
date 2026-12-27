@@ -105,6 +105,11 @@ final class BandCentral: NSObject, BandCentralProtocol, @unchecked Sendable {
                     continuation.resume(throwing: BandBLEError.connectionInProgress)
                     return
                 }
+                // Otherwise the Band of last time would only seem to be missing while Bluetooth is off.
+                guard ![.poweredOff, .unauthorized, .unsupported].contains(self.manager.state) else {
+                    continuation.resume(throwing: BandBLEError.bluetoothUnavailable)
+                    return
+                }
                 let peripheral = self.peripherals[id]
                     ?? self.manager.retrievePeripherals(withIdentifiers: [id]).first
                 guard let peripheral else {

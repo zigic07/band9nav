@@ -1,6 +1,6 @@
 # Band display v1
 
-Topics of the [application envelope](application-envelope-v1.md) for the display of the Band 9 fork, from iOS 0.6.0 (50) and RPK versionCode 47 on. The reasons are in [ADR 0027](../adr/0027-band-display-and-lit-screen.md). No Xiaomi wire byte changes.
+Topics of the [application envelope](application-envelope-v1.md) for the display of the Band 9 fork, from iOS 0.6.0 (50) and RPK versionCode 47 on. The reasons are in [ADR 0027](../adr/0027-band-display-and-lit-screen.md) and [ADR 0028](../adr/0028-band-display-without-a-route.md). No Xiaomi wire byte changes.
 
 Every part is optional. A page up to version 46 acknowledges the messages and ignores what is new in them. The iPhone sends the new parts only to a page that announced `hud: 1`, and never in automatic tests.
 
@@ -33,7 +33,9 @@ The body is that of the [route card](route-card-v1.md) with one more object, `hu
 | `notice` | `{"text":"…","warn":true}`, text of at most 48 bytes | nothing |
 | `free`, `large`, `color` | Guidance without a turn, larger letters, `#rrggbb` | turn, normal, white |
 
-The iPhone does not send `road`, `notice`, `free`, `large` and `color` yet.
+From iOS 0.6.0 (51) on the iPhone sends `road`, unless the owner chose a grey ring, and `free` for the display without a route. It does not send `notice`, `large` and `color` yet.
+
+With `free`, `street` says "Không dẫn đường", `destinationMode` is `hidden`, and `view` stays `text` until the Band has confirmed a picture.
 
 Without `hud`, the page takes only an update for the picture that it shows. With `hud`, it shows the guidance of any scene, so the rider is guided before the first picture arrives. Marker and destination still need the right picture. `seq` must grow within a scene.
 

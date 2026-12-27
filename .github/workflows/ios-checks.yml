@@ -76,3 +76,61 @@ jobs:
           path: |
             ${{ runner.temp }}/BlueBandMap-unsigned.ipa
             ${{ runner.temp }}/BlueBandMap-unsigned.ipa.sha256
+
+  # Temporary, while the screens of build 51 are designed: the pictures as text, because the artifact needs an account.
+  screens:
+    needs: build-and-test
+    if: always()
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: blueband-map-visuals-${{ github.sha }}
+          path: visuals
+      - name: Shrink the pictures of this part
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install -q pillow==12.0.0
+          venv/bin/python - <<'EOF'
+          import base64, io, json, os
+          from PIL import Image
+          part, parts = int(os.environ['PART']), 6
+          items = []
+          for test in json.load(open('visuals/manifest.json')):
+              for item in test['attachments']:
+                  name = item.get('suggestedHumanReadableName') or item['exportedFileName']
+                  if name.startswith('screen-'):
+                      items.append((name, item['exportedFileName'], item.get('deviceName', '')))
+          items = sorted(items)[part::parts]
+          def pack(quality, width):
+              names, blobs = [], []
+              for name, file, device in items:
+                  image = Image.open('visuals/' + file).convert('RGB')
+                  image = image.resize((width, round(image.height * width / image.width)), Image.LANCZOS)
+                  out = io.BytesIO()
+                  image.save(out, 'AVIF', quality=quality, speed=3)
+                  names.append([name, len(out.getvalue()), device])
+                  blobs.append(out.getvalue())
+              return json.dumps(names).encode() + b'\n' + b''.join(blobs)
+          for quality, width in [(66, 520), (58, 520), (50, 480), (44, 440), (38, 402), (30, 402), (22, 402), (14, 360)]:
+              data = pack(quality, width)
+              if len(data) <= 137_000:
+                  break
+          print(len(items), 'pictures', len(data), 'bytes, quality', quality, 'width', width)
+          text = base64.b64encode(data).decode()
+          chunks = [text[start:start + 4_000] for start in range(0, len(text), 4_000)][:46]
+          with open('notes.txt', 'w') as notes:
+              for index, chunk in enumerate(chunks):
+                  level = 'notice' if index % 20 < 10 else 'warning'
+                  print(f'::{level} title=screens {part} {index:02d} of {len(chunks)}::{chunk}', file=notes)
+          EOF
+      # A step may show ten notices and ten warnings.
+      - run: sed -n '1,20p' notes.txt
+      - run: sed -n '21,40p' notes.txt
+      - run: sed -n '41,60p' notes.txt
